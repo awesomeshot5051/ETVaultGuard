@@ -1,7 +1,7 @@
 # Releases for ETVaultGuard
 
 ## Changelog
-###ETVaultGuard 9.0 - ALL UPDATES ON PAUSE!
+### ETVaultGuard 9.0 - ALL UPDATES ON PAUSE!
 After getting the software internally reviewed, I have found that there is a critical security issue in the software.
 While I am working on a fix, this fix will take a very long time, and requires a major rewrite of the internal code for this software.
 Until I have fixed this vulnerability, I cannot, with good consciousness, sell this software.
