@@ -1,0 +1,70 @@
+plugins {
+    id 'application'
+    id 'org.openjfx.javafxplugin' version '0.1.0'
+    // One jar with everything in it: the program, its libraries and the JavaFX natives.
+    id 'com.gradleup.shadow' version '9.4.0'
+    // .deb and .rpm packages.
+    id 'com.netflix.nebula.ospackage' version '12.1.1'
+}
+
+dependencies {
+    implementation project(':vault-core')
+
+    // JSON for the API client.
+    implementation 'tools.jackson.core:jackson-databind:3.1.8'
+
+    // 1.5.37 is the lowest version confirmed fixed for CVE-2026-13006, CVE-2026-10532 and CVE-2026-9828.
+    implementation 'ch.qos.logback:logback-classic:1.5.37'
+
+    // The JavaFX plugin only adds the natives for the machine that builds. The fat jar has to run on
+    // Windows and Linux whatever it was built on, so both sets of natives go in (as in the original build).
+    runtimeOnly "org.openjfx:javafx-graphics:${javafxVersion}:win"
+    runtimeOnly "org.openjfx:javafx-graphics:${javafxVersion}:linux"
+}
+
+javafx {
+    version = javafxVersion
+    modules = ['javafx.controls', 'javafx.fxml']
+}
+
+application {
+    // Launcher does not extend javafx.application.Application, which avoids the
+    // "JavaFX runtime components are missing" error when run from a plain classpath.
+    mainClass = 'net.englandtechnologies.vaultApp.Launcher'
+    applicationDefaultJvmArgs = [
+            '--enable-native-access=javafx.graphics',
+            '--enable-native-access=ALL-UNNAMED',
+    ]
+}
+
+// Replaces ${version} in version.properties. Pass only the values the file needs
+// instead of expand(project.properties), which is deprecated and removed in Gradle 10.
+def appVersion = project.version.toString()
+
+tasks.processResources {
+    exclude '**/*.lck'
+    inputs.property('appVersion', appVersion)
+    filesMatching('version.properties') {
+        expand(version: appVersion)
+    }
+}
+
+tasks.withType(Test).configureEach {
+    // VersionTest checks that the version inside the program is the one in gradle.properties.
+    systemProperty 'etvg.expectedVersion', project.version.toString()
+}
+
+// The fat jar: ETVaultGuard-<version>-all.jar. Main-Class comes from the application plugin.
+tasks.named('shadowJar') {
+    group = 'build'
+    archiveBaseName = 'ETVaultGuard'
+    archiveClassifier = 'all'
+    // logback and other libraries find their parts through META-INF/services files; merge them.
+    mergeServiceFiles()
+    // A signed library's signature would be wrong inside the combined jar and make the JVM refuse it.
+    exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class'
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+}
+
+// Windows, Linux and the release folder (dist/<version>/).
+apply from: 'packaging.gradle'

@@ -1,0 +1,25 @@
+# Arch Linux package. Built by Gradle (./gradlew :vault-app:buildArch), which copies this file and
+# the files named in source=() into build/arch and replaces @VERSION@ and @JAR@.
+pkgname=etvaultguard
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="High-security file encryption software for Linux."
+arch=('x86_64')
+url="https://englandtechnologies.net"
+license=('custom')
+depends=('java-runtime>=25' 'bash')
+source=("@JAR@"
+        "etvaultguard.desktop"
+        "ETIcon.png")
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+
+package() {
+    # 1. Install the jar
+    install -Dm755 "$srcdir/@JAR@" "$pkgdir/opt/EnglandTechnologies/ETVaultGuard/ETVaultGuard.jar"
+
+    # 2. Install the desktop entry
+    install -Dm644 "$srcdir/etvaultguard.desktop" "$pkgdir/usr/share/applications/etvaultguard.desktop"
+
+    # 3. Install the icon
+    install -Dm644 "$srcdir/ETIcon.png" "$pkgdir/usr/share/icons/hicolor/scalable/apps/etvaultguard.png"
+}

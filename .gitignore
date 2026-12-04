@@ -1,0 +1,81 @@
+### Gradle ###
+.gradle
+build/
+!gradle/wrapper/gradle-wrapper.jar
+!**/src/main/**/build/
+!**/src/test/**/build/
+.kotlin
+
+### Secrets and local config. Never commit these. ###
+config.properties
+*.pem
+*.pfx
+*.p12
+*.jks
+*.keystore
+*.key
+*.bak
+*.token
+githubAccessToken
+.env
+.env.*
+secrets/
+
+### Logs and crash dumps ###
+*.log
+# Only a logs folder at the top of the repo. An unanchored "logs/" also matched the Java
+# packages called "logs", which hid real source files from Git.
+/logs/
+hs_err_pid*
+
+### Release output ###
+EXE Builds/
+dist/
+installer/
+*.exe
+*.msi
+*.zip
+*.jar
+
+### IntelliJ IDEA ###
+*.iws
+# IDE project files hold local paths and database connections, so none of them are published.
+.idea/
+.run/
+*.iml
+*.ipr
+out/
+!**/src/main/**/out/
+!**/src/test/**/out/
+
+### Eclipse ###
+.apt_generated
+.classpath
+.factorypath
+.project
+.settings
+.springBeans
+.sts4-cache
+bin/
+!**/src/main/**/bin/
+!**/src/test/**/bin/
+
+### NetBeans ###
+/nbproject/private/
+/nbbuild/
+/dist/
+/nbdist/
+/.nb-gradle/
+
+### VS Code ###
+.vscode/
+
+### Mac OS ###
+.DS_Store
+
+### Packaging ###
+# The bundled Windows Java runtime (49 MB). It is rebuilt with jlink, see docs/BUILD.md.
+/packaging/windows/runtime/
+
+### Local database dumps ###
+/etvg_*.sql

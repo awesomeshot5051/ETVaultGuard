@@ -1,0 +1,11 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=ETVaultGuard
+Comment=File Encryption Software
+# The package installs the jar here (see vault-app/packaging.gradle). Needs Java 25 or newer.
+Exec=java --enable-native-access=ALL-UNNAMED -jar /opt/EnglandTechnologies/ETVaultGuard/ETVaultGuard.jar
+# The package installs the icon under this name.
+Icon=etvaultguard
+Categories=Utility;Security;
+Terminal=false

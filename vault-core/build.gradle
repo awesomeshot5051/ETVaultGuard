@@ -1,0 +1,21 @@
+// Crypto core. Keep this module free of JavaFX, HTTP clients and anything session or UI related.
+// That keeps the code a reviewer has to read small, and the build enforces the boundary.
+
+plugins {
+    id 'java-library'
+}
+
+dependencies {
+    // Argon2id (bundles the native library).
+    implementation 'de.mkammerer:argon2-jvm:2.12'
+
+    // HKDF and, later, streaming AEAD for files.
+    implementation 'com.google.crypto.tink:tink:1.20.0'
+
+    // Logging facade only. The backend (logback) is chosen by the application module,
+    // so the core never decides where logs go.
+    api 'org.slf4j:slf4j-api:2.0.17'
+
+    // Windows Event Log access for pre-setup logging (WinEventLogger). Only used on Windows.
+    implementation 'net.java.dev.jna:jna-platform:5.17.0'
+}

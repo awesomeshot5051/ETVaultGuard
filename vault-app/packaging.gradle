@@ -1,0 +1,416 @@
+// Packaging: Windows (exe plus installer) and Linux (deb, rpm, Arch, Flatpak).
+//
+// This replaces the original project's buildExe shell script and its Gradle packaging tasks. Applied
+// from vault-app/build.gradle. Everything is driven by gradle.properties (the version, the tool
+// locations) so a release is: change version=..., run ./gradlew BuildFull, collect dist/<version>/.
+//
+// What is NOT here on purpose: ProGuard obfuscation (no longer used), the WoL install signature the old
+// installers wrote, and the old GraalVM native task (it referenced a plugin that was never applied).
+
+def packagingDir = rootProject.file('packaging')
+def versionText = project.version.toString()
+
+// Where finished packages end up. Override with -PdistDir=/some/folder.
+def distRoot = findProperty('distDir') ? file(findProperty('distDir')) : rootProject.file("dist/${versionText}")
+
+// "10.0" becomes "10.0.0.0": the Windows file version needs exactly four numbers.
+def windowsVersion = { String v ->
+    def numbers = v.split('[.-]').findAll { it ==~ /\d+/ }.take(4)
+    if (numbers.isEmpty()) {
+        throw new GradleException("The version '${v}' does not start with numbers, so it cannot become a Windows file version.")
+    }
+    while (numbers.size() < 4) {
+        numbers << '0'
+    }
+    return numbers.join('.')
+}
+def versionQuad = windowsVersion(versionText)
+
+def shadowJarFile = tasks.named('shadowJar').flatMap { it.archiveFile }
+
+// Reads a tool name or path from gradle.properties (or -P), with a default.
+def tool = { String name, String fallback -> (findProperty(name) ?: fallback).toString() }
+
+def onPath = { String command ->
+    System.getenv('PATH').split(File.pathSeparator).any { new File(it, command).canExecute() }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Windows
+//
+//   shadowJar -> launch4jConfig -> windowsRuntime -> launch4j (exe) -> windowsInstaller (NSIS)
+//
+// Stage folder (what gets installed):  build/windows/stage/ETVaultGuard.exe + runtime/
+// ---------------------------------------------------------------------------------------------
+
+def windowsBuildDir = layout.buildDirectory.dir('windows')
+def windowsStageDir = layout.buildDirectory.dir('windows/stage')
+def windowsRuntimeSource = findProperty('windowsRuntimeDir') ? file(findProperty('windowsRuntimeDir')) : new File(packagingDir, 'windows/runtime')
+
+tasks.register('launch4jConfig') {
+    group = 'build'
+    description = 'Writes the Launch4J configuration for this version (from packaging/windows/launch4j.xml.template)'
+    def template = new File(packagingDir, 'windows/launch4j.xml.template')
+    def manifest = new File(packagingDir, 'windows/requireAdmin.manifest')
+    def icon = file('src/main/resources/icon/ETIcon.ico')
+    def output = windowsBuildDir.map { it.file('launch4j.xml') }
+    inputs.files(template, manifest, icon)
+    inputs.property('versionQuad', versionQuad)
+    inputs.files(shadowJarFile)
+    outputs.file(output)
+    doLast {
+        def exe = windowsStageDir.get().file('ETVaultGuard.exe').asFile
+        exe.parentFile.mkdirs()
+        def text = template.text
+                .replace('@JAR@', shadowJarFile.get().asFile.absolutePath)
+                .replace('@OUTFILE@', exe.absolutePath)
+                .replace('@MANIFEST@', manifest.absolutePath)
+                .replace('@ICON@', icon.absolutePath)
+                .replace('@VERSION_QUAD@', versionQuad)
+        output.get().asFile.text = text
+    }
+}
+
+tasks.register('windowsRuntime', Sync) {
+    group = 'build'
+    description = 'Puts the bundled Windows Java runtime next to the exe'
+    into windowsStageDir.map { it.dir('runtime') }
+    from windowsRuntimeSource
+    doFirst {
+        if (!new File(windowsRuntimeSource, 'bin/java.exe').exists() && !new File(windowsRuntimeSource, 'bin/javaw.exe').exists()) {
+            throw new GradleException("""
+                The bundled Windows Java runtime was not found at ${windowsRuntimeSource}.
+                It is a trimmed Windows JDK 25 made with jlink (see docs/BUILD.md, "The Windows runtime").
+                Put it in packaging/windows/runtime, or point -PwindowsRuntimeDir=... at it.
+                """.stripIndent())
+        }
+    }
+}
+
+tasks.register('launch4j', Exec) {
+    group = 'build'
+    description = 'Wraps the fat jar into ETVaultGuard.exe with Launch4J'
+    dependsOn 'shadowJar', 'launch4jConfig', 'windowsRuntime'
+    def launch4jJar = tool('launch4jJar', '/opt/launch4j/launch4j.jar')
+    def config = windowsBuildDir.map { it.file('launch4j.xml') }
+    inputs.file(config)
+    inputs.files(shadowJarFile)
+    outputs.file(windowsStageDir.map { it.file('ETVaultGuard.exe') })
+    doFirst {
+        if (!new File(launch4jJar).exists()) {
+            throw new GradleException("Launch4J was not found at ${launch4jJar}. Install it, or set launch4jJar in ~/.gradle/gradle.properties.")
+        }
+    }
+    commandLine 'java', '-jar', launch4jJar, config.get().asFile.absolutePath
+}
+
+tasks.register('windowsInstaller', Exec) {
+    group = 'build'
+    description = 'Builds the Windows installer with NSIS'
+    dependsOn 'launch4j', 'windowsRuntime'
+    def makensis = tool('makensis', 'makensis')
+    def script = new File(packagingDir, 'windows/ETVaultGuard.nsi')
+    def output = windowsBuildDir.map { it.file("ETVaultGuardSetup-${versionText}.exe") }
+    inputs.file(script)
+    inputs.dir(windowsStageDir)
+    outputs.file(output)
+    doFirst {
+        if (!onPath(makensis) && !new File(makensis).canExecute()) {
+            throw new GradleException("makensis (NSIS) was not found. Install it, or set makensis in ~/.gradle/gradle.properties.")
+        }
+    }
+    commandLine makensis, '-V2',
+            "-DPRODUCT_VERSION=${versionText}",
+            "-DPRODUCT_VERSION_QUAD=${versionQuad}",
+            "-DSTAGE_DIR=${windowsStageDir.get().asFile.absolutePath}",
+            "-DOUT_FILE=${output.get().asFile.absolutePath}",
+            "-DICON_FILE=${file('src/main/resources/icon/ETIcon.ico').absolutePath}",
+            "-DLICENSE_FILE=${new File(packagingDir, 'LICENSE.txt').absolutePath}",
+            script.absolutePath
+}
+
+tasks.register('publishWindows', Copy) {
+    group = 'build'
+    description = 'Copies the Windows results into dist/<version>/'
+    dependsOn 'windowsInstaller'
+    into distRoot
+    from(windowsBuildDir.map { it.file("ETVaultGuardSetup-${versionText}.exe") })
+    // The folder form (exe plus runtime) runs without installing.
+    from(windowsStageDir) {
+        into "ETVaultGuard-${versionText}-portable"
+    }
+}
+
+tasks.register('buildWindows') {
+    group = 'build'
+    description = 'Builds the Windows exe and installer into dist/<version>/'
+    dependsOn 'publishWindows'
+}
+
+// ---------------------------------------------------------------------------------------------
+// Linux: deb and rpm (nebula ospackage), Arch (makepkg), Flatpak (flatpak-builder)
+// ---------------------------------------------------------------------------------------------
+
+ospackage {
+    packageName = 'etvaultguard'
+    version = versionText
+    release = '1'
+    arch = 'amd64'
+    os = LINUX
+
+    // Metadata
+    maintainer = 'EnglandTechnologies <support@englandtechnologies.net>'
+    url = 'https://englandtechnologies.net'
+    summary = 'ETVaultGuard File Encryption'
+    packageDescription = 'High-security file encryption software for Linux.'
+
+    // The jar goes to /opt/EnglandTechnologies/ETVaultGuard/ETVaultGuard.jar
+    from(shadowJarFile.map { it.asFile }) {
+        into '/opt/EnglandTechnologies/ETVaultGuard'
+        rename { 'ETVaultGuard.jar' }
+        fileMode 0755
+    }
+
+    // The icon
+    from(new File(packagingDir, 'linux/ETIcon.png')) {
+        into '/usr/share/icons/hicolor/scalable/apps'
+        rename { 'etvaultguard.png' }
+    }
+
+    // The desktop shortcut
+    from(new File(packagingDir, 'linux/etvaultguard.desktop')) {
+        into '/usr/share/applications'
+        fileMode 0644
+    }
+}
+
+tasks.named('buildDeb') {
+    group = 'build'
+    dependsOn 'shadowJar'
+    // The Maintainer line of the .deb itself is taken from the DEBFULLNAME and DEBEMAIL environment
+    // variables of whoever builds (the usual Debian convention), not from this setting.
+    maintainer = 'EnglandTechnologies <support@englandtechnologies.net>'
+}
+
+tasks.named('buildRpm') {
+    group = 'build'
+    dependsOn 'shadowJar'
+    arch = 'X86_64'
+}
+
+tasks.register('publishLinux', Copy) {
+    group = 'build'
+    description = 'Copies the deb and rpm into dist/<version>/'
+    dependsOn 'buildDeb', 'buildRpm'
+    into distRoot
+    from(layout.buildDirectory.dir('distributions')) {
+        include '*.deb', '*.rpm'
+    }
+}
+
+tasks.register('buildLinux') {
+    group = 'build'
+    description = 'Builds both .deb (Debian/Ubuntu) and .rpm (RedHat/Fedora) packages into dist/<version>/'
+    dependsOn 'publishLinux'
+}
+
+// Arch: copy the recipe and its files to build/arch, then run makepkg there.
+def archDir = layout.buildDirectory.dir('arch')
+def jarName = "ETVaultGuard-${versionText}-all.jar"
+
+tasks.register('archSources', Sync) {
+    into archDir
+    from(new File(packagingDir, 'linux/arch/PKGBUILD')) {
+        filter { it.replace('@VERSION@', versionText).replace('@JAR@', jarName) }
+    }
+    from(shadowJarFile)
+    from(new File(packagingDir, 'linux/etvaultguard.desktop'))
+    from(new File(packagingDir, 'linux/ETIcon.png'))
+    dependsOn 'shadowJar'
+}
+
+tasks.register('buildArch', Exec) {
+    group = 'build'
+    description = "Builds an Arch Linux package with makepkg (needs makepkg on this machine) into dist/${versionText}/"
+    dependsOn 'archSources'
+    workingDir archDir
+    commandLine 'makepkg', '-cf', '--nodeps'
+    onlyIf {
+        def available = onPath('makepkg')
+        if (!available) {
+            logger.lifecycle('buildArch skipped: makepkg is not installed.')
+        }
+        return available
+    }
+    doLast {
+        copy {
+            from(archDir) { include '*.pkg.tar.*' }
+            into distRoot
+        }
+    }
+}
+
+// Flatpak: copy the manifest and its files to build/flatpak, then run flatpak-builder there.
+// Not verified in this migration (flatpak-builder was not available when it was written).
+def flatpakDir = layout.buildDirectory.dir('flatpak')
+
+tasks.register('flatpakSources', Sync) {
+    into flatpakDir
+    from(new File(packagingDir, 'linux/flatpak/com.englandtechnologies.ETVaultGuard.yml'))
+    from(shadowJarFile) {
+        rename { 'ETVaultGuard.jar' }
+    }
+    from(new File(packagingDir, 'linux/etvaultguard.desktop'))
+    from(new File(packagingDir, 'linux/ETIcon.png'))
+    dependsOn 'shadowJar'
+}
+
+tasks.register('buildFlatpak', Exec) {
+    group = 'build'
+    description = 'Builds and installs a Flatpak with flatpak-builder (needs flatpak-builder on this machine)'
+    dependsOn 'flatpakSources'
+    workingDir flatpakDir
+    commandLine 'flatpak-builder', '--user', '--install', '--force-clean', 'build-dir', 'com.englandtechnologies.ETVaultGuard.yml'
+    onlyIf {
+        def available = onPath('flatpak-builder')
+        if (!available) {
+            logger.lifecycle('buildFlatpak skipped: flatpak-builder is not installed.')
+        }
+        return available
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Checksums for the release notes
+//
+// The program verifies a download when the GitHub release notes contain lines such as
+//     SHA256 windows: <64 hex digits>
+//     SHA256 linux: <64 hex digits>
+// This task writes them, plus a standard SHA256SUMS file, into dist/<version>/. Paste the lines into the notes.
+// ---------------------------------------------------------------------------------------------
+
+tasks.register('releaseChecksums') {
+    group = 'build'
+    description = 'Writes dist/<version>/SHA256SUMS and the SHA256 lines to paste into the GitHub release notes'
+    dependsOn 'publishWindows', 'publishLinux'
+    doLast {
+        def sha256 = { File f ->
+            def digest = java.security.MessageDigest.getInstance('SHA-256')
+            f.withInputStream { stream ->
+                byte[] buffer = new byte[65536]
+                int n
+                while ((n = stream.read(buffer)) != -1) {
+                    digest.update(buffer, 0, n)
+                }
+            }
+            digest.digest().encodeHex().toString()
+        }
+        def installers = [
+                windows: new File(distRoot, "ETVaultGuardSetup-${versionText}.exe"),
+                linux  : new File(distRoot, "etvaultguard_${versionText}-1_amd64.deb"),
+        ]
+        def sums = new StringBuilder()
+        def notes = new StringBuilder()
+        installers.each { os, file ->
+            if (file.exists()) {
+                def hash = sha256(file)
+                sums.append("${hash}  ${file.name}\n")
+                notes.append("SHA256 ${os}: ${hash}\n")
+            } else {
+                logger.warn("No ${os} installer at ${file}, so no checksum for it.")
+            }
+        }
+        distRoot.mkdirs()
+        new File(distRoot, 'SHA256SUMS').text = sums.toString()
+        new File(distRoot, 'release-notes-checksums.txt').text = notes.toString()
+        logger.lifecycle("Paste these lines into the release notes so the program can verify the download:\n${notes}")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// GitHub release
+//
+//   ./gradlew publishGithubRelease                      creates a DRAFT release v<version>
+//   ./gradlew publishGithubRelease -PdryRun=true        shows what it would do, changes nothing
+//   -PupdateRequired=true                               puts "Update Required" in the title (a mandatory update)
+//   -PattachAssets=true                                 also uploads the files in dist/<version>/ to the release
+//
+// The notes are the "## [<version>]" section of CHANGELOG.md followed by the SHA256 lines, so the program can
+// verify the download. The release is a draft: nothing is public until you press Publish on GitHub. This task
+// is not part of BuildFull, because it changes something outside this computer.
+// ---------------------------------------------------------------------------------------------
+
+tasks.register('publishGithubRelease') {
+    group = 'build'
+    description = 'Creates a draft GitHub release for this version from CHANGELOG.md (use -PdryRun=true to only show it)'
+    dependsOn 'releaseChecksums'
+    doLast {
+        def dryRun = findProperty('dryRun')?.toString() == 'true'
+        def required = findProperty('updateRequired')?.toString() == 'true'
+        def attach = findProperty('attachAssets')?.toString() == 'true'
+        def repo = findProperty('githubRepo')?.toString()
+        if (!repo) {
+            throw new GradleException('githubRepo is not set in gradle.properties.')
+        }
+
+        // 1. The notes: this version's section of the changelog.
+        def changelog = rootProject.file('CHANGELOG.md')
+        if (!changelog.exists()) {
+            throw new GradleException('CHANGELOG.md is missing.')
+        }
+        def heading = ~/^##\s+\[?${java.util.regex.Pattern.quote(versionText)}\]?(\s.*)?$/
+        def section = []
+        boolean inSection = false
+        changelog.readLines().each { line ->
+            if (line ==~ heading) {
+                inSection = true
+            } else if (inSection && line.startsWith('## ')) {
+                inSection = false
+            } else if (inSection) {
+                section << line
+            }
+        }
+        def body = section.join('\n').trim()
+        if (body.isEmpty()) {
+            throw new GradleException("CHANGELOG.md has no '## [${versionText}]' section (or it is empty). Write it first.")
+        }
+        def checksumFile = new File(distRoot, 'release-notes-checksums.txt')
+        def checksums = checksumFile.exists() ? checksumFile.text.trim() : ''
+        def notes = body + (checksums ? "\n\n## Downloads\n\n${checksums}\n" : '\n')
+        def notesFile = layout.buildDirectory.file("release/notes-${versionText}.md").get().asFile
+        notesFile.parentFile.mkdirs()
+        notesFile.text = notes
+
+        // 2. The command.
+        def title = "ETVaultGuard ${versionText}" + (required ? ' - Update Required' : '')
+        def tag = "v${versionText}"
+        def command = ['gh', 'release', 'create', tag, '--repo', repo, '--draft', '--title', title, '--notes-file', notesFile.absolutePath]
+        if (attach) {
+            distRoot.listFiles()?.findAll { it.isFile() }?.sort { it.name }?.each { command << it.absolutePath }
+        }
+
+        logger.lifecycle("Release ${tag} for ${repo}")
+        logger.lifecycle("Title: ${title}")
+        logger.lifecycle("Notes (${notesFile}):\n${notes}")
+        logger.lifecycle("Command: ${command.collect { it.contains(' ') ? '"' + it + '"' : it }.join(' ')}")
+        if (checksums.isEmpty()) {
+            logger.warn('No checksum lines were found, so the program will not be able to verify the download.')
+        }
+        if (dryRun) {
+            logger.lifecycle('Dry run: nothing was sent to GitHub.')
+            return
+        }
+
+        // 3. Run it. gh uses its own login; check that there is one first.
+        def auth = new ProcessBuilder('gh', 'auth', 'status').redirectErrorStream(true).start()
+        auth.inputStream.readAllBytes()
+        if (auth.waitFor() != 0) {
+            throw new GradleException('The GitHub CLI is not signed in. Run: gh auth login')
+        }
+        def result = new ProcessBuilder(command).inheritIO().start().waitFor()
+        if (result != 0) {
+            throw new GradleException("gh release create failed (exit ${result}).")
+        }
+        logger.lifecycle("Draft release ${tag} created. Review it on GitHub and press Publish.")
+    }
+}

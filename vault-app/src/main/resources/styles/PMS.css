@@ -1,0 +1,29 @@
+.strength-weak {
+    -fx-background-color: darkred;
+    -fx-text-fill: black
+}
+
+.strength-moderate {
+    -fx-background-color: orange;
+    -fx-text-fill: black
+}
+
+.strength-strong {
+    -fx-background-color: yellowgreen;
+    -fx-text-fill: black
+}
+
+.strength-robust {
+    -fx-background-color: lightgreen;
+    -fx-text-fill: black
+}
+
+.strength-unbreakable {
+    -fx-background-color: green;
+    -fx-text-fill: black
+}
+
+.strength-default {
+    -fx-background-radius: 5;
+    -fx-background-color: grey; /* Default color */
+}

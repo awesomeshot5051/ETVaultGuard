@@ -1,0 +1,5 @@
+rootProject.name = 'ETVaultGuard'
+
+// vault-core: crypto, key hierarchy, file format. No JavaFX, no UI, no network.
+// vault-app:  JavaFX UI and the API client. Depends on vault-core.
+include('vault-core', 'vault-app')

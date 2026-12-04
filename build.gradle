@@ -1,0 +1,61 @@
+// Shared configuration for every subproject.
+
+allprojects {
+    group = 'net.englandtechnologies'
+    // The version comes from gradle.properties (version=...), not from here.
+
+    repositories {
+        mavenCentral()
+    }
+}
+
+subprojects {
+    apply plugin: 'java'
+
+    java {
+        toolchain {
+            languageVersion = JavaLanguageVersion.of(25)
+        }
+    }
+
+    dependencies {
+        testImplementation platform('org.junit:junit-bom:5.11.4')
+        testImplementation 'org.junit.jupiter:junit-jupiter'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+
+    tasks.withType(JavaCompile).configureEach {
+        options.encoding = 'UTF-8'
+        options.release = 25
+        options.compilerArgs << '-Xlint:all'
+    }
+
+    // The old build never called useJUnitPlatform(), so JUnit 5 tests would not have run.
+    tasks.withType(Test).configureEach {
+        useJUnitPlatform()
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Release builds. The work is done by tasks in vault-app (see vault-app/packaging.gradle); these
+// are the same entry points the original project had, plus BuildWindows.
+// Results land in dist/<version>/.
+// ---------------------------------------------------------------------------------------------
+
+tasks.register('BuildWindows') {
+    group = 'build'
+    description = 'Builds the Windows exe (with its bundled Java runtime) and the NSIS installer'
+    dependsOn ':vault-app:buildWindows'
+}
+
+tasks.register('BuildLinux') {
+    group = 'build'
+    description = 'Builds both .deb (Debian/Ubuntu) and .rpm (RedHat/Fedora) installers'
+    dependsOn ':vault-app:buildLinux'
+}
+
+tasks.register('BuildFull') {
+    group = 'build'
+    description = 'Builds everything: the fat jar, Windows, DEB, RPM, Arch and Flatpak'
+    dependsOn ':vault-app:shadowJar', 'BuildWindows', 'BuildLinux', ':vault-app:buildArch', ':vault-app:buildFlatpak', ':vault-app:releaseChecksums'
+}

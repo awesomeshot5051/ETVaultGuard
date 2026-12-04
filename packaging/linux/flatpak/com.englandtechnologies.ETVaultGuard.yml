@@ -1,0 +1,38 @@
+# Flatpak manifest. Built by Gradle (./gradlew :vault-app:buildFlatpak), which copies this file and
+# the files it names into build/flatpak first.
+# NOTE: not verified in this migration (flatpak-builder was not available). The runtime below has no
+# Java in it, so this will probably also need the OpenJDK SDK extension to run "java".
+app-id: com.englandtechnologies.ETVaultGuard
+runtime: org.freedesktop.Platform
+runtime-version: '23.08'
+sdk: org.freedesktop.Sdk
+command: etvaultguard
+finish-args:
+  - --share=ipc
+  - --socket=x11
+  - --socket=wayland
+  - --device=dri
+  # File system access (adjust based on what folders the encryption software needs)
+  - --filesystem=home
+modules:
+  - name: etvaultguard
+    buildsystem: simple
+    build-commands:
+      # Install jar
+      - install -Dm755 ETVaultGuard.jar /app/bin/ETVaultGuard.jar
+      # Create launch script
+      - install -Dm755 etvaultguard.sh /app/bin/etvaultguard
+      # Install desktop entry and icon
+      - install -Dm644 etvaultguard.desktop /app/share/applications/com.englandtechnologies.ETVaultGuard.desktop
+      - install -Dm644 ETIcon.png /app/share/icons/hicolor/scalable/apps/com.englandtechnologies.ETVaultGuard.png
+    sources:
+      - type: file
+        path: ETVaultGuard.jar
+      - type: file
+        path: etvaultguard.desktop
+      - type: file
+        path: ETIcon.png
+      - type: script
+        dest-filename: etvaultguard.sh
+        commands:
+          - exec java --enable-native-access=ALL-UNNAMED -jar /app/bin/ETVaultGuard.jar "$@"

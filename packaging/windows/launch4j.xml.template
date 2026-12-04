@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Launch4J configuration. This is a template: the build (vault-app/packaging.gradle) replaces the
+  @TOKENS@ with the real paths and the version, so nothing here is edited by hand per release.
+  The Java runtime is bundled in a "runtime" folder next to the exe.
+-->
+<launch4jConfig>
+  <dontWrapJar>false</dontWrapJar>
+  <headerType>gui</headerType>
+  <jar>@JAR@</jar>
+  <outfile>@OUTFILE@</outfile>
+  <errTitle></errTitle>
+  <cmdLine></cmdLine>
+  <chdir>.</chdir>
+  <priority>high</priority>
+  <downloadUrl></downloadUrl>
+  <supportUrl></supportUrl>
+  <stayAlive>false</stayAlive>
+  <restartOnCrash>false</restartOnCrash>
+  <manifest>@MANIFEST@</manifest>
+  <icon>@ICON@</icon>
+  <singleInstance>
+    <mutexName>EnglandTechnologies</mutexName>
+    <windowTitle>ETVaultGuard</windowTitle>
+  </singleInstance>
+  <jre>
+    <path>runtime</path>
+    <requiresJdk>false</requiresJdk>
+    <requires64Bit>true</requires64Bit>
+    <minVersion></minVersion>
+    <maxVersion></maxVersion>
+    <opt>--enable-native-access=ALL-UNNAMED</opt>
+  </jre>
+  <versionInfo>
+    <fileVersion>@VERSION_QUAD@</fileVersion>
+    <txtFileVersion>@VERSION_QUAD@</txtFileVersion>
+    <fileDescription>ETVaultGuard</fileDescription>
+    <copyright>EnglandTechnologies, L.L.C</copyright>
+    <productVersion>@VERSION_QUAD@</productVersion>
+    <txtProductVersion>@VERSION_QUAD@</txtProductVersion>
+    <productName>ETVaultGuard</productName>
+    <companyName>EnglandTechnologies,L.L.C</companyName>
+    <internalName>ETVaultGuard</internalName>
+    <originalFilename>ETVaultGuard.exe</originalFilename>
+    <trademarks></trademarks>
+    <language>ENGLISH_US</language>
+  </versionInfo>
+  <messages>
+    <startupErr>An error occurred while starting the application.</startupErr>
+    <jreNotFoundErr>This application requires a Java Runtime Environment.</jreNotFoundErr>
+    <jreVersionErr>This application requires a Java Runtime Environment</jreVersionErr>
+    <launcherErr>The registry refers to a nonexistent Java Runtime Environment installation or the runtime is corrupted.</launcherErr>
+    <instanceAlreadyExistsMsg>An application instance is already running.</instanceAlreadyExistsMsg>
+  </messages>
+</launch4jConfig>

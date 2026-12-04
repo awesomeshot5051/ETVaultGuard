@@ -1,0 +1,83 @@
+/* dashboard.css - Dashboard specific styles */
+
+/* Root override for white text */
+.root {
+    -fx-text-fill: white;
+}
+
+/* Dashboard header matching hero h1 style */
+.dashboard-header {
+    -fx-font-size: 3.5em; /* ~ clamp(2.5rem,5vw,4rem) */
+    -fx-font-weight: 700;
+    -fx-text-fill: #00bfff;
+    -fx-effect: dropshadow(gaussian, #00bfff, 12, 0, 0, 0);
+    -fx-padding: 20 0 30 0;
+    -fx-alignment: center;
+}
+
+/* Accent shadow layers for header (simulate pseudo elements) */
+.dashboard-header-shadow1 {
+    -fx-text-fill: #9333ea;
+    -fx-opacity: 0.7;
+    -fx-translate-x: 2;
+    -fx-translate-y: 2;
+    -fx-font-weight: 700;
+    -fx-font-size: 3.5em;
+}
+
+.dashboard-header-shadow2 {
+    -fx-text-fill: #ef4444;
+    -fx-opacity: 0.7;
+    -fx-translate-x: -2;
+    -fx-translate-y: -2;
+    -fx-font-weight: 700;
+    -fx-font-size: 3.5em;
+}
+
+/* Button padding override */
+.button {
+    -fx-padding: 12 24;
+}
+
+/* Secondary Button (like btn-secondary) */
+.button.secondary {
+    -fx-background-color: transparent;
+    -fx-border-color: rgba(255, 255, 255, 0.3);
+    -fx-border-width: 2;
+    -fx-text-fill: white;
+}
+
+.button.secondary:hover {
+    -fx-background-color: rgba(255, 255, 255, 0.1);
+}
+
+/* Panels or cards with translucent dark backgrounds and subtle borders */
+.panel {
+    -fx-background-color: rgba(45, 45, 45, 0.6);
+    -fx-padding: 25;
+    -fx-border-radius: 15;
+    -fx-background-radius: 15;
+    -fx-border-color: rgba(255, 255, 255, 0.1);
+    -fx-border-width: 1;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.4), 20, 0, 0, 5);
+}
+
+/* Text inside panels */
+.panel-label {
+    -fx-text-fill: #cccccc;
+    -fx-font-size: 1.1em;
+}
+
+/* Link style (if you have hyperlinks) */
+.hyperlink {
+    -fx-text-fill: #3b82f6;
+    -fx-underline: true;
+}
+
+.hyperlink:hover {
+    -fx-text-fill: #60a5fa;
+}
+
+.grid-pane {
+    -fx-background-color: transparent;
+}

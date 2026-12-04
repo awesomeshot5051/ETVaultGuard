@@ -1,0 +1,72 @@
+package net.englandtechnologies.vaultApp.api;
+
+/**
+ * A failed API call, classified so the UI can pick a message without parsing text.
+ * The message never contains secrets and is safe to log.
+ */
+public final class ApiException extends RuntimeException {
+
+    private static final long serialVersionUID = 1L;
+
+    /**
+     * What went wrong.
+     */
+    public enum Kind {
+        /** 401 invalid_credentials: unknown user, wrong password, disabled or locked (deliberately the same). */
+        INVALID_CREDENTIALS,
+        /** 401 invalid_session: the token is missing, wrong, expired or revoked. */
+        INVALID_SESSION,
+        /** 403 forbidden: signed in, but not allowed to do this. */
+        FORBIDDEN,
+        /** 409 username_taken. */
+        USERNAME_TAKEN,
+        /** 404 or 405: the server does not know this request. Usually the server is older than this app. */
+        UNSUPPORTED,
+        /** 403 registration_closed: self-registration is switched off (or full). */
+        REGISTRATION_CLOSED,
+        /** 409 template_exists: a permission set with that name exists, or the name is reserved. */
+        TEMPLATE_EXISTS,
+        /** 409 permission_exists: a permission with that name exists. */
+        PERMISSION_EXISTS,
+        /** 429: too many requests. See {@link #retryAfterSeconds()}. */
+        RATE_LIMITED,
+        /** 5xx: the server or its database is unavailable. */
+        SERVER_UNAVAILABLE,
+        /** 400: the server rejected the request as malformed (for example invalid username characters). */
+        BAD_REQUEST,
+        /** The connection failed or timed out. */
+        TRANSPORT,
+        /** The server certificate was not accepted. */
+        TLS,
+        /** The server answered, but not in the way the contract says (or sent unsafe parameters). */
+        PROTOCOL
+    }
+
+    private final Kind kind;
+    private final long retryAfterSeconds;
+
+    public ApiException(Kind kind, String message) {
+        this(kind, message, 0, null);
+    }
+
+    public ApiException(Kind kind, String message, Throwable cause) {
+        this(kind, message, 0, cause);
+    }
+
+    public ApiException(Kind kind, String message, long retryAfterSeconds, Throwable cause) {
+        super(message, cause);
+        this.kind = kind;
+        this.retryAfterSeconds = retryAfterSeconds;
+    }
+
+    public Kind kind() {
+        return kind;
+    }
+
+    /**
+     * @return seconds to wait before retrying, only meaningful for {@link Kind#RATE_LIMITED}
+     */
+    public long retryAfterSeconds() {
+        return retryAfterSeconds;
+    }
+}
