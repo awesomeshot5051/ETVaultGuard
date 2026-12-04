@@ -104,14 +104,39 @@ tasks.register('launch4j', Exec) {
     commandLine 'java', '-jar', launch4jJar, config.get().asFile.absolutePath
 }
 
+// The installer shows the license in a plain text box, so the Markdown in LICENSE.md (links, emphasis,
+// heading marks) is turned into plain text first. Only the formatting changes, not a word of the license.
+tasks.register('windowsLicenseText') {
+    group = 'build'
+    description = 'Writes a plain-text copy of LICENSE.md for the installer'
+    def source = new File(packagingDir, 'LICENSE.md')
+    def target = layout.buildDirectory.file('windows-license/LICENSE.txt')
+    inputs.file(source)
+    outputs.file(target)
+    doLast {
+        def lines = source.getText('UTF-8').readLines().collect { line ->
+            line = line.replaceAll(/\[([^\]]+)\]\(#[^)]*\)/, '$1')   // [Text](#anchor) -> Text
+            line = line.replaceAll(/<(https?:[^>]+)>/, '$1')            // <url> -> url
+            line = line.replaceAll(/^#+\s+/, '')                        // heading marks
+            line = line.replaceAll(/\*{2,3}/, '')                       // bold and bold italic
+            line = line.replaceAll(/^>\s?/, '    ')                    // block quote
+            line
+        }
+        target.get().asFile.parentFile.mkdirs()
+        target.get().asFile.setText(lines.join(System.lineSeparator()) + System.lineSeparator(), 'UTF-8')
+    }
+}
+
 tasks.register('windowsInstaller', Exec) {
     group = 'build'
     description = 'Builds the Windows installer with NSIS'
-    dependsOn 'launch4j', 'windowsRuntime'
+    dependsOn 'launch4j', 'windowsRuntime', 'windowsLicenseText'
     def makensis = tool('makensis', 'makensis')
     def script = new File(packagingDir, 'windows/ETVaultGuard.nsi')
     def output = windowsBuildDir.map { it.file("ETVaultGuardSetup-${versionText}.exe") }
+    def licenseText = layout.buildDirectory.file('windows-license/LICENSE.txt')
     inputs.file(script)
+    inputs.file(licenseText)
     inputs.dir(windowsStageDir)
     outputs.file(output)
     doFirst {
@@ -125,7 +150,7 @@ tasks.register('windowsInstaller', Exec) {
             "-DSTAGE_DIR=${windowsStageDir.get().asFile.absolutePath}",
             "-DOUT_FILE=${output.get().asFile.absolutePath}",
             "-DICON_FILE=${file('src/main/resources/icon/ETIcon.ico').absolutePath}",
-            "-DLICENSE_FILE=${new File(packagingDir, 'LICENSE.txt').absolutePath}",
+            "-DLICENSE_FILE=${licenseText.get().asFile.absolutePath}",
             script.absolutePath
 }
 
@@ -333,7 +358,7 @@ tasks.register('releaseChecksums') {
 //   ./gradlew publishGithubRelease                      creates a DRAFT release v<version>
 //   ./gradlew publishGithubRelease -PdryRun=true        shows what it would do, changes nothing
 //   -PupdateRequired=true                               puts "Update Required" in the title (a mandatory update)
-//   -PattachAssets=true                                 also uploads the files in dist/<version>/ to the release
+//   -PattachAssets=false                                skips uploading the installers and packages (they are attached by default)
 //
 // The notes are the "## [<version>]" section of CHANGELOG.md followed by the SHA256 lines, so the program can
 // verify the download. The release is a draft: nothing is public until you press Publish on GitHub. This task
@@ -347,7 +372,7 @@ tasks.register('publishGithubRelease') {
     doLast {
         def dryRun = findProperty('dryRun')?.toString() == 'true'
         def required = findProperty('updateRequired')?.toString() == 'true'
-        def attach = findProperty('attachAssets')?.toString() == 'true'
+        def attach = findProperty('attachAssets')?.toString() != 'false'
         def repo = findProperty('githubRepo')?.toString()
         if (!repo) {
             throw new GradleException('githubRepo is not set in gradle.properties.')
@@ -386,7 +411,7 @@ tasks.register('publishGithubRelease') {
         def tag = "v${versionText}"
         def command = ['gh', 'release', 'create', tag, '--repo', repo, '--draft', '--title', title, '--notes-file', notesFile.absolutePath]
         if (attach) {
-            distRoot.listFiles()?.findAll { it.isFile() }?.sort { it.name }?.each { command << it.absolutePath }
+            distRoot.listFiles()?.findAll { it.isFile() && (it.name =~ /\.(exe|deb|rpm)$/ || it.name =~ /\.pkg\.tar\.[a-z0-9]+$/) }?.sort { it.name }?.each { command << it.absolutePath }
         }
 
         logger.lifecycle("Release ${tag} for ${repo}")
@@ -407,7 +432,7 @@ tasks.register('publishGithubRelease') {
         if (auth.waitFor() != 0) {
             throw new GradleException('The GitHub CLI is not signed in. Run: gh auth login')
         }
-        def result = new ProcessBuilder(command).inheritIO().start().waitFor()
+        def result = new ProcessBuilder(command.collect { it.toString() }).inheritIO().start().waitFor()
         if (result != 0) {
             throw new GradleException("gh release create failed (exit ${result}).")
         }

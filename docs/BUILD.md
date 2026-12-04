@@ -66,7 +66,7 @@ Releases are created as drafts with the `publishGithubRelease` task:
 ```
 
 Options: `-PupdateRequired=true` (puts "Update Required" in the title, which makes the update mandatory),
-`-PattachAssets=true` (also uploads the files in `dist/<version>/` to the release). The repository is `githubRepo` in
+`-PattachAssets=false` (skip uploading the installers and packages, which are attached by default). The repository is `githubRepo` in
 `gradle.properties`. The task uses the GitHub CLI (`gh`) with its own login (run `gh auth login` once); no token is kept
 in the project. The release is only a **draft**: nothing is public until you review it on GitHub and press Publish. It is not
 part of `BuildFull` because it changes something outside this computer.
