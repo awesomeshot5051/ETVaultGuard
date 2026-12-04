@@ -40,6 +40,7 @@ The vault, the password manager and the settings are not part of this release ye
   version number.
 
 ### Changed
+- The license is now the PolyForm Noncommercial License 1.0.0 (source-available; no commercial use or selling access).
 - Rate limits on the server count each client address separately, also when the server runs behind a tunnel.
 - Password rules are set by the SuperAdmin in System Configuration and apply everywhere a password is chosen.
 - Messages between users (such as deletion requests) are delivered through the server and shown when the person

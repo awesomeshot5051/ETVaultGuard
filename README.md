@@ -97,4 +97,7 @@ the release on GitHub are in [docs/BUILD.md](docs/BUILD.md).
 
 ## License
 
-See [packaging/LICENSE.txt](packaging/LICENSE.txt).
+ETVaultGuard is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use it, modify it
+and submit pull requests. You may not sell it or sell access to it, or use it commercially. Copies and derived works must
+keep the copyright notice and the license (see the "Notices" section of the license), which is how credit is kept.
+This is not an OSI open-source license.
