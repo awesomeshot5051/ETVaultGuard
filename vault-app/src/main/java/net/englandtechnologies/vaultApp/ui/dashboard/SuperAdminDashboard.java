@@ -14,7 +14,7 @@ import static net.englandtechnologies.vaultApp.ui.dashboard.DashboardFeature.*;
 public final class SuperAdminDashboard implements DashboardScreen {
 
     static final List<DashboardFeature> FEATURES = List.of(
-            CHANGE_USERNAME, CHANGE_PASSWORD, MANAGE_USERS, CREATE_USER, VIEW_LOGS, MANAGE_DATABASE,
+            CHANGE_USERNAME, CHANGE_PASSWORD, SECURITY, MANAGE_USERS, CREATE_USER, VIEW_LOGS, MANAGE_DATABASE,
             SYSTEM_CONFIGURATION, MANAGE_FILES, VAULT, SWITCH_USER, PASSWORD_MANAGER, SETTINGS, ACCESS_CONTROL);
 
     private final Session session;

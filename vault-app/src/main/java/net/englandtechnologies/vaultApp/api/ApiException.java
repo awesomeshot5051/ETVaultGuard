@@ -24,6 +24,8 @@ public final class ApiException extends RuntimeException {
         UNSUPPORTED,
         /** 403 registration_closed: self-registration is switched off (or full). */
         REGISTRATION_CLOSED,
+        /** 409 email_taken: another account uses that email address. */
+        EMAIL_TAKEN,
         /** 409 template_exists: a permission set with that name exists, or the name is reserved. */
         TEMPLATE_EXISTS,
         /** 409 permission_exists: a permission with that name exists. */

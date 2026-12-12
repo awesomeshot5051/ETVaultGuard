@@ -13,6 +13,9 @@ dependencies {
     // JSON for the API client.
     implementation 'tools.jackson.core:jackson-databind:3.1.8'
 
+    // Draws the QR code that an authenticator app scans (Apache-2.0). It only turns text into a bit matrix.
+    implementation 'com.google.zxing:core:3.5.3'
+
     // 1.5.37 is the lowest version confirmed fixed for CVE-2026-13006, CVE-2026-10532 and CVE-2026-9828.
     implementation 'ch.qos.logback:logback-classic:1.5.37'
 

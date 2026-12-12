@@ -23,7 +23,7 @@ import java.util.regex.Pattern;
  * Downloads the installer for an update. Blocking: run it on a background thread. Has no UI.
  *
  * <ol>
- * <li>The download service hands out a short-lived token (a plain GET of its address).</li>
+ * <li>The download service hands out a short-lived token (a GET of its address with the file type).</li>
  * <li>The installer is fetched with that token and the operating system.</li>
  * <li>It is written to a temporary file. If the size the server announced was not received, or a SHA-256
  * from the release notes does not match, the file is deleted and the download fails. The installer is never
@@ -49,13 +49,13 @@ public final class UpdateDownloader {
      * @param cancelled      polled while downloading; true stops it
      * @return the downloaded installer, which passed every check
      * @throws IOException           if anything goes wrong or a check fails
-     * @throws CancellationException if cancelled
+     * @throws CancellationException if canceled
      */
     public Path download(UpdateTarget target, String version, String expectedSha256, DoubleConsumer progress,
                          BooleanSupplier cancelled) throws IOException, InterruptedException {
-        String token = fetchToken();
-        URI fileUri = URI.create(serviceUrl + "?token=" + URLEncoder.encode(token, StandardCharsets.UTF_8)
-                + "&os=" + target.parameter());
+        String token = fetchToken(target);
+        URI fileUri = URI.create(serviceUrl + "?type=" + target.fileType() + "&token="
+                + URLEncoder.encode(token, StandardCharsets.UTF_8));
 
         // Only a well-formed version goes into the file name (no slashes, no "..").
         String safeVersion = Versions.normalize(version);
@@ -83,7 +83,7 @@ public final class UpdateDownloader {
                 int n;
                 while ((n = in.read(buffer)) != -1) {
                     if (cancelled.getAsBoolean()) {
-                        throw new CancellationException("Download cancelled.");
+                        throw new CancellationException("Download canceled.");
                     }
                     out.write(buffer, 0, n);
                     digest.update(buffer, 0, n);
@@ -116,11 +116,12 @@ public final class UpdateDownloader {
         }
     }
 
-    private String fetchToken() throws IOException, InterruptedException {
-        HttpResponse<String> response = http.send(HttpRequest.newBuilder(URI.create(serviceUrl)).GET().build(),
+    private String fetchToken(UpdateTarget target) throws IOException, InterruptedException {
+        URI tokenUri = URI.create(serviceUrl + "?type=" + target.fileType());
+        HttpResponse<String> response = http.send(HttpRequest.newBuilder(tokenUri).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
-            throw new IOException("The download could not be authorised (" + response.statusCode() + ").");
+            throw new IOException("The download could not be authorized (" + response.statusCode() + ").");
         }
         String token = response.body().trim();
         if (!TOKEN.matcher(token).matches()) {

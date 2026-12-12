@@ -190,7 +190,7 @@ class ApiClientTest {
         stub.on("POST", "/v1/auth/login", Reply.json(200, "{\"ok\":true,\"token\":\"" + "T".repeat(43) + "\",\"expiresAt\":1795694869383,"
                 + "\"idleTimeoutSeconds\":900,\"user\":{\"id\":\"u1\",\"username\":\"bob\",\"displayName\":\"Bob\","
                 + "\"mustChangePassword\":true,\"role\":\"ADMIN\"},\"allowedActions\":[\"users.create\",\"logs.view\"]}"));
-        ApiModels.LoginResult login = client.login("bob", "k").join();
+        ApiModels.LoginResult login = (ApiModels.LoginResult) client.login("bob", "k").join();
         assertEquals("bob", login.user().username());
         assertEquals(ApiModels.Role.ADMIN, login.user().role());
         assertTrue(login.user().mustChangePassword());
@@ -204,7 +204,7 @@ class ApiClientTest {
         stub.on("POST", "/v1/auth/login", Reply.json(200, "{\"ok\":true,\"token\":\"t\",\"expiresAt\":1,"
                 + "\"idleTimeoutSeconds\":900,\"user\":{\"id\":\"u1\",\"username\":\"bob\",\"displayName\":\"Bob\","
                 + "\"role\":\"GOD\"},\"allowedActions\":[]}"));
-        assertEquals(ApiModels.Role.USER, client.login("bob", "k").join().user().role());
+        assertEquals(ApiModels.Role.USER, ((ApiModels.LoginResult) client.login("bob", "k").join()).user().role());
     }
 
     @Test

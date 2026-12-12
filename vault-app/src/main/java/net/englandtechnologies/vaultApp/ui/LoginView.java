@@ -11,8 +11,11 @@ import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
 import net.englandtechnologies.utilities.logs.logger;
 import net.englandtechnologies.vaultApp.api.ApiException;
+import net.englandtechnologies.vaultApp.api.ApiModels;
 import net.englandtechnologies.vaultApp.api.LoginService;
 import net.englandtechnologies.vaultApp.api.Session;
+import net.englandtechnologies.vaultApp.ui.account.PasskeySignInDialog;
+import net.englandtechnologies.vaultApp.ui.account.TwoFactorDialog;
 
 import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
@@ -25,12 +28,14 @@ import java.util.function.Consumer;
 final class LoginView {
 
     private final LoginService loginService;
+    private final BrowserLauncher browser;
     private final Consumer<Session> onSuccess;
 
     private final TextField usernameField = new TextField();
     private final PasswordField passwordField = new PasswordField();
     private final Button loginButton = new Button("Login");
     private final Button createAccountButton = new Button("Create account");
+    private final Button passkeyButton = new Button("Sign in with a passkey");
     private final ProgressIndicator progress = new ProgressIndicator();
     private final Label message = new Label();
     private final Scene scene;
@@ -39,10 +44,11 @@ final class LoginView {
      * @param loginService the login flow
      * @param onSuccess    called on the FX thread with the new session
      * @param notice       text to show at the start (for example "Your session expired."), or null
-     * @param isError      whether the notice is an error (red) or information (grey)
+     * @param isError      whether the notice is an error (red) or information (gray)
      */
-    LoginView(LoginService loginService, Consumer<Session> onSuccess, String notice, boolean isError) {
+    LoginView(LoginService loginService, BrowserLauncher browser, Consumer<Session> onSuccess, String notice, boolean isError) {
         this.loginService = loginService;
+        this.browser = browser;
         this.onSuccess = onSuccess;
 
         Label title = new Label("ETVaultGuard");
@@ -75,10 +81,17 @@ final class LoginView {
         createAccountButton.setVisible(false);
         createAccountButton.setManaged(false);
 
+        for (Button b : new Button[]{passkeyButton}) {
+            b.getStyleClass().add("button-cancel");
+            b.setVisible(false);
+            b.setManaged(false);
+        }
+        passkeyButton.setOnAction(e -> new PasskeySignInDialog(passkeyButton.getScene().getWindow(), loginService, browser, onSuccess).showAndWait());
+
         VBox root = new VBox(10, title, userLabel, usernameField, passLabel, passwordField, message, progress,
-                loginButton, createAccountButton);
+                loginButton, passkeyButton, createAccountButton);
         root.setAlignment(Pos.CENTER);
-        scene = new Scene(root, 440, 440);
+        scene = new Scene(root, 440, 520);
         Styles.apply(scene, "login.css", "app.css");
     }
 
@@ -93,6 +106,14 @@ final class LoginView {
         createAccountButton.setOnAction(e -> onCreateAccount.run());
         createAccountButton.setVisible(true);
         createAccountButton.setManaged(true);
+    }
+
+    /**
+     * Shows "Sign in with a passkey". Called when the server allows accounts to sign in that way.
+     */
+    void offerPasskeyLogin() {
+        passkeyButton.setVisible(true);
+        passkeyButton.setManaged(true);
     }
 
     void prefillUsername(String username) {
@@ -115,9 +136,12 @@ final class LoginView {
         setBusy(true);
         hideMessage();
 
-        loginService.login(username, password).whenComplete((session, error) -> Platform.runLater(() -> {
+        loginService.login(username, password).whenComplete((step, error) -> Platform.runLater(() -> {
             if (error == null) {
-                onSuccess.accept(session);
+                switch (step) {
+                    case ApiModels.SignedIn signedIn -> onSuccess.accept(signedIn.session());
+                    case ApiModels.SecondFactorNeeded needed -> askSecondFactor(needed.challenge());
+                }
                 return;
             }
             setBusy(false);
@@ -125,6 +149,17 @@ final class LoginView {
             showMessage(messageFor(cause), true);
             passwordField.requestFocus();
         }));
+    }
+
+    /**
+     * The password was accepted but the account has a second factor. The dialog finishes the sign-in; if the
+     * person gives up, the login screen is usable again (the password must be typed again).
+     */
+    private void askSecondFactor(ApiModels.MfaChallenge challenge) {
+        new TwoFactorDialog(scene.getWindow(), loginService, browser, challenge, onSuccess, () -> {
+            setBusy(false);
+            passwordField.requestFocus();
+        }).showAndWait();
     }
 
     private static String messageFor(Throwable cause) {
@@ -138,7 +173,7 @@ final class LoginView {
             case RATE_LIMITED -> "Too many attempts. Try again in " + waitText(api.retryAfterSeconds()) + ".";
             case SERVER_UNAVAILABLE, TRANSPORT -> "The server is unavailable. Check your connection and try again.";
             case TLS -> "The server's security certificate could not be verified.";
-            case INVALID_SESSION, PROTOCOL, FORBIDDEN, USERNAME_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED ->
+            case INVALID_SESSION, PROTOCOL, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED ->
                     "The server sent an unexpected response.";
         };
     }

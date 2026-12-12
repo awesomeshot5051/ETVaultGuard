@@ -5,6 +5,7 @@ import net.englandtechnologies.vaultApp.api.AdminApi;
 import net.englandtechnologies.vaultApp.api.ApiClient;
 import net.englandtechnologies.vaultApp.api.LoginService;
 import net.englandtechnologies.vaultApp.api.PasswordService;
+import net.englandtechnologies.vaultApp.api.SecurityService;
 import net.englandtechnologies.vaultApp.api.SessionManager;
 import net.englandtechnologies.vaultApp.api.SwitchUserService;
 
@@ -13,5 +14,6 @@ import net.englandtechnologies.vaultApp.api.SwitchUserService;
  * is global or static: a screen gets exactly the services it is given.
  */
 public record AppServices(ApiClient api, LoginService login, AccountService accounts, PasswordService passwords,
-                          AdminApi admin, SwitchUserService switchUser, SessionManager sessions) {
+                          AdminApi admin, SwitchUserService switchUser, SessionManager sessions,
+                          SecurityService security, BrowserLauncher browser) {
 }

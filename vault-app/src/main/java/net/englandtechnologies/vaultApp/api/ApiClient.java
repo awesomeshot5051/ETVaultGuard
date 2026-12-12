@@ -89,9 +89,36 @@ public final class ApiClient {
     /**
      * Exchanges the derived auth key for a session.
      */
-    public CompletableFuture<LoginResult> login(String username, String authKeyText) {
+    public CompletableFuture<ApiModels.LoginAnswer> login(String username, String authKeyText) {
         String body = mapper.createObjectNode().put("username", username).put("authKey", authKeyText).toString();
-        return post("/v1/auth/login", null, body).thenApply(this::parseLogin);
+        return post("/v1/auth/login", null, body).thenApply(this::parseLoginAnswer);
+    }
+
+    /**
+     * The second step of signing in with an authenticator-app code or a recovery code.
+     *
+     * @param method {@code totp} or {@code recovery}
+     */
+    public CompletableFuture<LoginResult> verifySecondFactor(String mfaToken, String method, String code) {
+        String body = mapper.createObjectNode().put("mfaToken", mfaToken).put("method", method).put("code", code).toString();
+        return post("/v1/auth/mfa/verify", null, body).thenApply(this::parseLogin);
+    }
+
+    /**
+     * Starts the passkey step of a sign-in: the person opens the returned address in a web browser.
+     */
+    public CompletableFuture<ApiModels.Ceremony> startPasskeySignIn(String mfaToken) {
+        String body = mapper.createObjectNode().put("mfaToken", mfaToken).toString();
+        return post("/v1/auth/mfa/passkey/start", null, body).thenApply(this::parseCeremony);
+    }
+
+    /**
+     * Asks whether the browser has finished. Empty means not yet.
+     */
+    public CompletableFuture<java.util.Optional<LoginResult>> pollPasskeySignIn(String mfaToken, String ceremonyId) {
+        String body = mapper.createObjectNode().put("mfaToken", mfaToken).put("ceremonyId", ceremonyId).toString();
+        return post("/v1/auth/mfa/passkey/poll", null, body).thenApply(node ->
+                node.has("token") ? java.util.Optional.of(parseLogin(node)) : java.util.Optional.<LoginResult>empty());
     }
 
     /**
@@ -132,8 +159,31 @@ public final class ApiClient {
                             p.path("maxLength").asInt(net.englandtechnologies.passwords.PasswordPolicy.CEILING_LENGTH),
                             p.path("requireUppercase").asBoolean(false), p.path("requireNumber").asBoolean(false),
                             p.path("requireSpecial").asBoolean(false), p.path("minEntropyBits").asInt(0),
-                            p.path("expirationDays").asInt(90)));
+                            p.path("expirationDays").asInt(90)),
+                    node.path("passkeyLogin").asBoolean(false));
         });
+    }
+
+    /**
+     * Starts a sign-in with a passkey alone (when the person chose that instead of the password).
+     */
+    public CompletableFuture<ApiModels.PasswordlessStart> startPasswordless() {
+        return post("/v1/auth/passkey/start", null, null).thenApply(node ->
+                new ApiModels.PasswordlessStart(parseCeremony(node), requiredPollToken(node)));
+    }
+
+    public CompletableFuture<java.util.Optional<LoginResult>> pollPasswordless(ApiModels.PasswordlessStart start) {
+        String body = mapper.createObjectNode().put("ceremonyId", start.ceremony().id()).put("pollToken", start.pollToken()).toString();
+        return post("/v1/auth/passkey/poll", null, body).thenApply(node ->
+                node.has("token") ? java.util.Optional.of(parseLogin(node)) : java.util.Optional.<LoginResult>empty());
+    }
+
+    private static String requiredPollToken(JsonNode node) {
+        try {
+            return requiredText(node, "pollToken");
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable passkey response: " + e.getMessage(), e);
+        }
     }
 
     /**
@@ -180,6 +230,14 @@ public final class ApiClient {
     }
 
     private ObjectNode accountBody(NewAccount account) {
+        ObjectNode body = accountFields(account);
+        if (account.email() != null) {
+            body.put("email", account.email());
+        }
+        return body;
+    }
+
+    private ObjectNode accountFields(NewAccount account) {
         return mapper.createObjectNode()
                 .put("username", account.username())
                 .put("displayName", account.displayName())
@@ -318,6 +376,9 @@ public final class ApiClient {
             return new ApiException(ApiException.Kind.UNSUPPORTED,
                     "The server does not know this request (HTTP " + status + ", " + code + ").");
         }
+        if (status == 409 && "email_taken".equals(code)) {
+            return new ApiException(ApiException.Kind.EMAIL_TAKEN, "That email address is already in use.");
+        }
         if (status == 409 && "username_taken".equals(code)) {
             return new ApiException(ApiException.Kind.USERNAME_TAKEN, "That username is taken.");
         }
@@ -407,6 +468,35 @@ public final class ApiClient {
         }
     }
 
+    private ApiModels.LoginAnswer parseLoginAnswer(JsonNode node) {
+        if (!node.path("mfaRequired").asBoolean(false)) {
+            return parseLogin(node);
+        }
+        try {
+            List<String> methods = new ArrayList<>();
+            for (JsonNode m : node.path("methods")) {
+                methods.add(m.asString(""));
+            }
+            return new ApiModels.MfaChallenge(requiredText(node, "mfaToken"), node.path("expiresInSeconds").asInt(300),
+                    Collections.unmodifiableList(methods));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable login response: " + e.getMessage(), e);
+        }
+    }
+
+    ApiModels.Ceremony parseCeremony(JsonNode node) {
+        try {
+            String url = requiredText(node, "url");
+            if (!url.startsWith("https://")) {
+                // The address is opened in a browser. Never open anything but a secure web address.
+                throw new IllegalArgumentException("The passkey address is not https.");
+            }
+            return new ApiModels.Ceremony(requiredText(node, "ceremonyId"), url, node.path("expiresInSeconds").asInt(300));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable passkey response: " + e.getMessage(), e);
+        }
+    }
+
     private LoginResult parseLogin(JsonNode node) {
         try {
             JsonNode user = node.path("user");
@@ -416,7 +506,8 @@ public final class ApiClient {
                     Duration.ofSeconds(requiredInt(node, "idleTimeoutSeconds")),
                     new UserInfo(requiredText(user, "id"), requiredText(user, "username"),
                             requiredText(user, "displayName"),
-                            user.path("mustChangePassword").asBoolean(false), parseRole(user.path("role").asString("USER"))),
+                            user.path("mustChangePassword").asBoolean(false), parseRole(user.path("role").asString("USER")),
+                            user.path("mfaSetupRequired").asBoolean(false)),
                     actions(node));
         } catch (IllegalArgumentException e) {
             throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable login response: " + e.getMessage(), e);

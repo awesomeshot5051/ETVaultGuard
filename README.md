@@ -4,13 +4,13 @@ A desktop application (Java 25 and JavaFX) for secure sign-in and account admini
 encrypted file vault and password manager. It signs in against its own API server over HTTPS, and your password
 never leaves your computer.
 
-**Current version: 10.0.** See [CHANGELOG.md](CHANGELOG.md) for what is in it and [ROADMAP.md](ROADMAP.md) for what is planned.
+**Current version: 11.1.** See [CHANGELOG.md](CHANGELOG.md) for what is in it and [ROADMAP.md](ROADMAP.md) for what is planned.
 
 ## Important: this is a full refactoring
 
-Version 10.0 is a complete rewrite, and it is paired with ETVaultGuard API server 2.0.0. The old server no longer exists,
+Version 10.0 was a complete rewrite; 11.0 adds email, two-step verification and passkeys and is paired with ETVaultGuard API server 3.0.0. The old server no longer exists,
 so **older versions of ETVaultGuard will not work**. They cannot sign in, and there is no upgrade path for old accounts
-or data. Install version 10.0 or later.
+or data. Install version 11.0 or later.
 
 ## What works today
 
@@ -18,6 +18,7 @@ or data. Install version 10.0 or later.
   repeated failures, and answers every failed attempt the same way.
 - **Accounts:** exactly one SuperAdmin, administrators, and standard users, each with their own dashboard. People can
   register themselves if the SuperAdmin allows it (open, or with approval).
+- **Email and two-step verification:** an email address on every account, confirmed with a 6-digit code inside the program; authenticator apps, one-time recovery codes and passkeys (Apple, Google, Windows Hello, password managers); administrators can require it; optional passwordless sign in with a passkey.
 - **Administration:** manage users, create users with a generated temporary password, access control (permissions per
   kind of account or per user, named permission sets, new permissions), password policy, switch user, deletion
   requests, log viewer, folder scanner.
@@ -32,7 +33,7 @@ or data. Install version 10.0 or later.
 | `vault-app` | The JavaFX program: screens, the API client, update checking, packaging. |
 | [ETVaultGuard API](https://github.com/awesomeshot5051/apiserver) (separate repository) | The Spring Boot API server and its MariaDB database. |
 
-How the screens are organised is in [docs/UI_STRUCTURE.md](docs/UI_STRUCTURE.md). The exact conversation between the
+How the screens are organized is in [docs/UI_STRUCTURE.md](docs/UI_STRUCTURE.md). The exact conversation between the
 program and the server, including the key derivation and test vectors, is in
 [docs/API.md](docs/API.md).
 

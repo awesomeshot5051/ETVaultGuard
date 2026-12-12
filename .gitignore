@@ -79,3 +79,4 @@ bin/
 
 ### Local database dumps ###
 /etvg_*.sql
+/recoverycodes.txt

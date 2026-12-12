@@ -14,6 +14,8 @@ public interface DashboardActions {
 
     void changePassword();
 
+    void security();
+
     void manageUsers();
 
     void createUser();

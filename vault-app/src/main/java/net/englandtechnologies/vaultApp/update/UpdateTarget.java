@@ -24,7 +24,12 @@ public enum UpdateTarget {
         return extension;
     }
 
-    /** The value of the {@code os} parameter the download service expects. */
+    /** The value of the {@code type} parameter the download service expects: the extension without the dot. */
+    public String fileType() {
+        return extension.substring(1);
+    }
+
+    /** The name used for this system in the release notes' checksum lines (the {@code os} name). */
     public String parameter() {
         return parameter;
     }

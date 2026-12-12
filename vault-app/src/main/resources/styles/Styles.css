@@ -337,13 +337,13 @@
 
 /* The background "track" the scrollbar moves in */
 .scroll-bar .track {
-    -fx-background-color: #f0f0f0; /* Light grey to differentiate from white background */
+    -fx-background-color: #f0f0f0; /* Light gray to differentiate from white background */
     -fx-border-color: transparent;
 }
 
 /* The actual draggable "thumb" */
 .scroll-bar .thumb {
-    -fx-background-color: #666666; /* Dark grey for high visibility */
+    -fx-background-color: #666666; /* Dark gray for high visibility */
     -fx-background-insets: 2; /* Adds a tiny gap between thumb and track */
     -fx-background-radius: 5em; /* Fully rounded corners */
 }
@@ -364,4 +364,23 @@
     -fx-background-color: transparent;
     -fx-border-color: transparent;
     -fx-padding: 0;
+}
+
+/* Text areas (for example the recovery codes): the inner parts are white by default and need the dark theme too. */
+.text-area {
+    -fx-control-inner-background: #2c2c2c;
+    -fx-text-fill: #f0f0f0;
+    -fx-highlight-fill: #3b82f6;
+    -fx-highlight-text-fill: white;
+}
+
+.text-area .scroll-pane,
+.text-area .viewport,
+.text-area .content {
+    -fx-background-color: #2c2c2c;
+    -fx-background-radius: 6;
+}
+
+.text-area .text {
+    -fx-fill: #f0f0f0;
 }

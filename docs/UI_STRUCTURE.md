@@ -1,6 +1,6 @@
 # UI structure (vault-app)
 
-How the screens are organised, and why.
+How the screens are organized, and why.
 
 ## Rules
 

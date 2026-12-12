@@ -30,13 +30,15 @@ public final class Messages {
             case TEMPLATE_EXISTS -> "A permission set with that name already exists (or the name is reserved).";
             case PERMISSION_EXISTS -> "A permission with that name already exists.";
             case USERNAME_TAKEN -> "That username is already taken.";
+            case EMAIL_TAKEN -> "That email address is already used by another account.";
             case FORBIDDEN -> "You are not allowed to do that.";
             case INVALID_SESSION -> "Your session is no longer valid. Please sign in again.";
-            case BAD_REQUEST -> "The server rejected the details. Check the username (3 to 64 letters, digits or . _ - @ +).";
+            case BAD_REQUEST -> "The server rejected the details. Check the username (3 to 64 letters, digits or . _ - @ +) and the email address.";
             case RATE_LIMITED -> "Too many requests. Try again in " + api.retryAfterSeconds() + " seconds.";
             case SERVER_UNAVAILABLE, TRANSPORT -> "The server is unavailable. Check your connection and try again.";
             case TLS -> "The server's security certificate could not be verified.";
-            case INVALID_CREDENTIALS, PROTOCOL -> "The server sent an unexpected response.";
+            case INVALID_CREDENTIALS -> "The password or code was not accepted.";
+            case PROTOCOL -> "The server sent an unexpected response.";
         };
     }
 }

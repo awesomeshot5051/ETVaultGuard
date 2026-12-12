@@ -15,7 +15,9 @@ import net.englandtechnologies.vaultApp.files.ManageFiles;
 import net.englandtechnologies.vaultApp.logs.LogViewer;
 import net.englandtechnologies.vaultApp.ui.account.ChangePasswordDialog;
 import net.englandtechnologies.vaultApp.ui.account.CreateUserDialog;
+import net.englandtechnologies.vaultApp.ui.account.EmailSetupFlow;
 import net.englandtechnologies.vaultApp.ui.account.RegisterDialog;
+import net.englandtechnologies.vaultApp.ui.account.SecurityDialog;
 import net.englandtechnologies.vaultApp.ui.admin.ChangeUsernameDialog;
 import net.englandtechnologies.vaultApp.ui.admin.DeletionRequestFlow;
 import net.englandtechnologies.vaultApp.ui.admin.GlobalAccessWindow;
@@ -53,7 +55,7 @@ public final class Navigator {
      */
     public void showLogin(String notice, boolean isError, String username) {
         closeOtherWindows();
-        LoginView view = new LoginView(services.login(), this::onLoggedIn, notice, isError);
+        LoginView view = new LoginView(services.login(), services.browser(), this::onLoggedIn, notice, isError);
         if (username != null) {
             view.prefillUsername(username);
         }
@@ -61,19 +63,30 @@ public final class Navigator {
         view.focusFirstField();
         // Ask the server whether people may register; if it cannot be reached, the button simply is not offered.
         services.api().registrationInfo().whenComplete((info, error) -> {
-            if (error == null && info.isOpen()) {
-                Platform.runLater(() -> view.offerRegistration(() -> showRegister(info)));
+            if (error != null) {
+                return;
             }
+            Platform.runLater(() -> {
+                if (info.isOpen()) {
+                    view.offerRegistration(() -> showRegister(info));
+                }
+                if (info.passkeyLogin()) {
+                    view.offerPasskeyLogin();
+                }
+            });
         });
     }
 
     private void showRegister(ApiModels.RegistrationInfo info) {
         new RegisterDialog(stage, services.accounts(), info, (name, status) -> {
-            String text = "PENDING".equals(status)
-                    ? "Account created. An administrator must approve it before you can sign in."
-                    : "Account created. You can sign in now.";
-            showLogin(text, false, name);
+            showLogin(registeredNotice(status), false, name);
         }).showAndWait();
+    }
+
+    private static String registeredNotice(String status) {
+        return "PENDING".equals(status)
+                ? "Account created. An administrator must approve it before you can sign in."
+                : "Account created. You can sign in now. After you sign in, confirm your email with the code we mailed you.";
     }
 
     /**
@@ -117,10 +130,57 @@ public final class Navigator {
         refreshPolicy();
         showDashboard();
         checkMessages();
-        if (session.user().mustChangePassword()) {
+        if (session.user().mfaSetupRequired()) {
+            Platform.runLater(() -> requireSecuritySetup(session));
+        } else if (session.user().mustChangePassword()) {
             // Let the dashboard appear first, then require the change.
             Platform.runLater(() -> showChangePassword(true));
+        } else {
+            Platform.runLater(() -> offerEmailConfirmation(session));
         }
+    }
+
+    /**
+     * After signing in with an address that is not confirmed yet (for example a new self-registered account),
+     * offers to confirm it now with the code the server mailed. "Later" leaves it for Security, and the question
+     * comes back at the next sign-in until the address is confirmed.
+     */
+    private void offerEmailConfirmation(Session session) {
+        services.security().status(session).whenComplete((status, error) -> Platform.runLater(() -> {
+            if (error != null || status.email() == null || status.emailVerified() || !status.emailAvailable()
+                    || sessions().current() == null) {
+                return;
+            }
+            if (Alerts.confirm(stage, "Confirm Your Email", "Your email address is not confirmed yet.",
+                    "Send a 6-digit code to " + status.email() + " and confirm it now?")) {
+                new EmailSetupFlow(stage, session, services.security()).start(null, status.email(), new char[0], true);
+            }
+        }));
+    }
+
+    /**
+     * An administrator requires a second factor and this account has none. The server refuses everything else until
+     * it has one, so the Security window opens at once, and signing out is the only other way out.
+     */
+    private void requireSecuritySetup(Session session) {
+        Alerts.info(stage, "Two-Step Verification Required", "Your administrator requires two-step verification for your "
+                + "account. Set up an authenticator app or add a passkey now. Until you do, nothing else will work.");
+        new SecurityDialog(stage, session, services.security(), services.browser(), sessions()::touch).showAndWait();
+        services.security().status(session).whenComplete((status, error) -> Platform.runLater(() -> {
+            if (error == null && status.hasSecondFactor()) {
+                // The old session object still says "setup required"; a fresh sign-in is the clean way to clear it.
+                if (session.user().mustChangePassword()) {
+                    showChangePassword(true);
+                }
+                return;
+            }
+            logoutWithNotice("Two-step verification is required. Sign in again and set it up to continue.");
+        }));
+    }
+
+    private void logoutWithNotice(String notice) {
+        sessions().logout();
+        showLogin(notice, true);
     }
 
     // ---------------------------------------------------------------- features (called by NavigatorActions)
@@ -137,12 +197,38 @@ public final class Navigator {
         if (session == null) {
             return;
         }
+        if (!forced) {
+            openChangePassword(session, false, null);
+            return;
+        }
+        // The first sign-in of an account an administrator created: choosing the password also covers the email
+        // address (added if missing, then confirmed with the mailed code). If the status cannot be read, the
+        // password is still changed and the email can be done later under Security.
+        services.security().status(session).whenComplete((status, error) -> Platform.runLater(() -> openChangePassword(
+                session, true, error != null ? null : new ChangePasswordDialog.EmailPlan(status.email(),
+                        status.email() != null && !status.emailVerified(), status.emailAvailable()))));
+    }
+
+    private void openChangePassword(Session session, boolean forced, ChangePasswordDialog.EmailPlan plan) {
+        EmailSetupFlow flow = new EmailSetupFlow(stage, session, services.security());
         new ChangePasswordDialog(stage, session, services.passwords(), policy, forced,
                 () -> {
                     sessions().markPasswordChanged();
                     showDashboard();
                 },
-                this::logout, sessions()::touch).showAndWait();
+                this::logout, sessions()::touch, plan, flow::start).showAndWait();
+    }
+
+    void showSecurity() {
+        Session session = sessions().current();
+        if (session == null) {
+            return;
+        }
+        if (sessions().isSwitched()) {
+            Alerts.info(stage, "Security", "Security settings belong to the real user and cannot be changed while you act as them.");
+            return;
+        }
+        new SecurityDialog(stage, session, services.security(), services.browser(), sessions()::touch).showAndWait();
     }
 
     void showChangeUsername() {
@@ -182,13 +268,14 @@ public final class Navigator {
         }
         services.admin().getPolicy(session.token())
                 .thenCombine(services.api().registrationInfo(), (current, registration) -> new Object[]{current, registration.mode()})
+                .thenCombine(services.admin().getMfaPolicy(session.token()), (both, mfa) -> new Object[]{both[0], both[1], mfa})
                 .whenComplete((both, error) -> Platform.runLater(() -> {
                     if (error != null) {
                         Alerts.error(stage, "System Configuration", Messages.forAccountError(error));
                         return;
                     }
                     new SystemPolicyDialog(stage, session, services.admin(), (net.englandtechnologies.passwords.PasswordPolicy) both[0],
-                            (String) both[1], saved -> policy = saved, sessions()::touch).showAndWait();
+                            (String) both[1], (ApiModels.MfaPolicy) both[2], saved -> policy = saved, sessions()::touch).showAndWait();
                 }));
     }
 

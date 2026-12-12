@@ -7,7 +7,7 @@ import java.io.File;
 import java.nio.file.Paths;
 
 /**
- * Manage Files and Folders: pick a folder, then analyse it in the folder scanner window (ported
+ * Manage Files and Folders: pick a folder, then analyze it in the folder scanner window (ported
  * from the original). Everything here happens on this computer; nothing goes to the server.
  */
 public final class ManageFiles {

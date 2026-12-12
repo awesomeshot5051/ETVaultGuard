@@ -58,6 +58,8 @@ public final class UserListWindow {
         final String lastLogin;
         final StringProperty group;
         final StringProperty status;
+        boolean mfaRequired;
+        final boolean mfaEnabled;
         final String originalGroup;
         final String originalStatus;
 
@@ -66,6 +68,8 @@ public final class UserListWindow {
             this.username = u.username();
             this.displayName = u.displayName();
             this.role = u.role();
+            this.mfaRequired = u.mfaRequired();
+            this.mfaEnabled = u.mfaEnabled();
             this.lastLogin = u.lastLoginAt() == null ? "Never / hidden" : TIME.format(Instant.ofEpochMilli(u.lastLoginAt()));
             this.originalGroup = groupName(u.role());
             this.originalStatus = u.isEnabled() ? "Enabled" : "PENDING".equals(u.status()) ? "Pending" : "Disabled";
@@ -187,6 +191,27 @@ public final class UserListWindow {
             columns.add(access);
         }
 
+        if (actions.contains("users.manage")) {
+            TableColumn<Row, String> twoStep = new TableColumn<>("2FA");
+            twoStep.setCellValueFactory(cd -> new SimpleStringProperty(cd.getValue().mfaEnabled
+                    ? (cd.getValue().mfaRequired ? "On (required)" : "On")
+                    : (cd.getValue().mfaRequired ? "Required, not set up" : "Off")));
+            twoStep.setMinWidth(120);
+            twoStep.setPrefWidth(140);
+            columns.add(twoStep);
+            TableColumn<Row, Void> require = buttonColumn("Require 2FA", "Change", this::changeRequirement);
+            require.setMinWidth(100);
+            require.setPrefWidth(110);
+            columns.add(require);
+        }
+
+        if (actions.contains("users.manage")) {
+            TableColumn<Row, Void> reset = buttonColumn("Two-Step", "Reset 2FA", this::resetSecondFactors);
+            reset.setMinWidth(110);
+            reset.setPrefWidth(120);
+            columns.add(reset);
+        }
+
         table.getColumns().setAll(columns);
         table.setEditable(true);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_ALL_COLUMNS);
@@ -268,6 +293,54 @@ public final class UserListWindow {
                 Alerts.error(stage, "Delete User", Messages.forAccountError(error));
             }
             reload();
+        }));
+    }
+
+    private static final String REQUIRE = "Require two-step verification";
+    private static final String DO_NOT_REQUIRE = "Stop requiring it";
+
+    private void changeRequirement(Row row) {
+        if (row.role == Role.SUPERADMIN || row.id.equals(session.user().id())) {
+            Alerts.error(stage, "Error", "Two-step verification cannot be required of that account here. The SuperAdmin "
+                    + "can require it for all admins in System Configuration.");
+            return;
+        }
+        String choice = Alerts.choose(stage, "Two-Step Verification", "For " + row.username,
+                "They will be asked to set it up the next time they sign in. Choose:",
+                java.util.List.of(REQUIRE, DO_NOT_REQUIRE)).orElse(null);
+        if (choice == null) {
+            return;
+        }
+        boolean required = REQUIRE.equals(choice);
+        admin.setMfaRequirement(session.token(), row.id, required).whenComplete((v, error) -> Platform.runLater(() -> {
+            if (error != null) {
+                Alerts.error(stage, "Two-Step Verification", Messages.forAccountError(error));
+            } else {
+                row.mfaRequired = required;
+                table.refresh();
+            }
+        }));
+    }
+
+    /**
+     * For a person who lost their phone and recovery codes. Removes every second factor; the password stays.
+     */
+    private void resetSecondFactors(Row row) {
+        if (row.role == Role.SUPERADMIN || row.id.equals(session.user().id())) {
+            Alerts.error(stage, "Error", "That account's two-step verification cannot be reset here.");
+            return;
+        }
+        if (!Alerts.confirm(stage, "Reset Two-Step Verification", "Reset it for " + row.username + "?",
+                "Their authenticator app, passkeys and recovery codes are removed. They sign in with the password "
+                        + "alone until they set them up again. Only do this once you are sure it is really them.")) {
+            return;
+        }
+        admin.resetSecondFactors(session.token(), row.id).whenComplete((v, error) -> Platform.runLater(() -> {
+            if (error != null) {
+                Alerts.error(stage, "Reset Two-Step Verification", Messages.forAccountError(error));
+            } else {
+                Alerts.info(stage, "Reset Two-Step Verification", "Done. " + row.username + " can sign in with the password alone.");
+            }
         }));
     }
 

@@ -56,7 +56,7 @@ public final class Alerts {
     /**
      * Asks the user to pick one of several values.
      *
-     * @return the choice, or empty if cancelled
+     * @return the choice, or empty if canceled
      */
     public static Optional<String> choose(Window owner, String title, String header, String label,
                                           List<String> options) {

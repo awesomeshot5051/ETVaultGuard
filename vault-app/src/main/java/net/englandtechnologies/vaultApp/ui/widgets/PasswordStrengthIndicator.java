@@ -10,9 +10,9 @@ import net.englandtechnologies.passwords.StrengthLevel;
 import java.util.Objects;
 
 /**
- * Coloured bar and label showing the estimated strength of the password being typed. Ported from
+ * Colored bar and label showing the estimated strength of the password being typed. Ported from
  * the original project; the entropy logic lives in vault-core ({@link PasswordStrength}) and the
- * colours come from PMS.css.
+ * colors come from PMS.css.
  */
 public final class PasswordStrengthIndicator extends VBox {
 

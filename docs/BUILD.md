@@ -4,9 +4,9 @@ One command builds a release: `./gradlew BuildFull`. Results land in `dist/<vers
 
 ## The version
 
-It is set in one place: `gradle.properties`, `version=10.0`. That value becomes the version of every module,
+It is set in one place: `gradle.properties`, `version=11.1`. That value becomes the version of every module,
 the `app.version` the program reports (`version.properties`), the names of the jar and installers, and the
-Windows file version (`10.0` becomes `10.0.0.0`). To release 10.1, change that one line. `VersionTest` fails
+Windows file version (`10.0` becomes `10.0.0.0`). To release 11.2, change that one line. `VersionTest` fails
 if the version inside the program ever differs from `gradle.properties`.
 
 ## Commands
@@ -87,7 +87,7 @@ The steps for a release:
 
 How the program reads a release:
 
-- The tag must be `v<version>`, for example `v10.1`. The program compares the numbers with its own version.
+- The tag must be `v<version>`, for example `v11.0`. The program compares the numbers with its own version.
 - The update is **mandatory** when "Update Required" is in the release title or in a heading (or the first line) of the notes.
   A mention further down the notes is ignored, and so is "No update required".
 - Text under a heading containing `!IMPORTANT!` is shown in the update window.

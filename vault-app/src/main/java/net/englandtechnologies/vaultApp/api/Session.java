@@ -32,13 +32,13 @@ public record Session(String token, UserInfo user, Instant expiresAt, Duration i
 
     Session withPasswordChanged() {
         UserInfo u = user;
-        return new Session(token, new UserInfo(u.id(), u.username(), u.displayName(), false, u.role()),
+        return new Session(token, new UserInfo(u.id(), u.username(), u.displayName(), false, u.role(), u.mfaSetupRequired()),
                 expiresAt, idleTimeout, allowedActions);
     }
 
     Session withUsername(String username) {
         UserInfo u = user;
-        return new Session(token, new UserInfo(u.id(), username, u.displayName(), u.mustChangePassword(), u.role()),
+        return new Session(token, new UserInfo(u.id(), username, u.displayName(), u.mustChangePassword(), u.role(), u.mfaSetupRequired()),
                 expiresAt, idleTimeout, allowedActions);
     }
 

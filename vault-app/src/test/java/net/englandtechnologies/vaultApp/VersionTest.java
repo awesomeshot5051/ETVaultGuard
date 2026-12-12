@@ -40,8 +40,8 @@ class VersionTest {
     }
 
     @Test
-    void thisIsVersionTen() {
+    void thisIsVersionEleven() {
         // The release this build file set was written for. Change it together with gradle.properties.
-        assertTrue(System.getProperty("etvg.expectedVersion").startsWith("10."), "gradle.properties is not at 10.x");
+        assertTrue(System.getProperty("etvg.expectedVersion").startsWith("11."), "gradle.properties is not at 11.x");
     }
 }

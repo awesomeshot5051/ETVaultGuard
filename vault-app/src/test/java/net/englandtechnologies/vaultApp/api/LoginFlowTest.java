@@ -57,7 +57,7 @@ class LoginFlowTest {
         stub.on("POST", "/v1/auth/login", Reply.json(200, LOGIN_OK));
         char[] password = "correct horse battery staple".toCharArray();
 
-        Session session = new LoginService(client, crypto).login("bob", password).join();
+        Session session = signedIn(new LoginService(client, crypto).login("bob", password).join());
 
         assertEquals("bob", session.user().username());
         assertEquals(ApiModels.Role.USER, session.user().role());
@@ -117,7 +117,7 @@ class LoginFlowTest {
         char[] password = "a brand new passphrase".toCharArray();
 
         var created = new AccountService(client, crypto)
-                .createUser("TOK", ApiModels.Role.ADMIN, false, "newbie", "New B", password).join();
+                .createUser("TOK", ApiModels.Role.ADMIN, false, "newbie", "New B", null, password).join();
 
         assertEquals(ApiModels.Role.ADMIN, created.role());
         var request = stub.last();
@@ -137,9 +137,9 @@ class LoginFlowTest {
         stub.on("GET", "/v1/kdf/defaults", Reply.json(200, DEFAULTS));
         stub.on("POST", "/v1/users", Reply.json(200, "{\"ok\":true,\"user\":{\"id\":\"u\",\"username\":\"x\",\"displayName\":\"x\",\"role\":\"USER\"}}"));
         var service = new AccountService(client, crypto);
-        service.createUser("T", ApiModels.Role.USER, true, "one", "One", "the very same password".toCharArray()).join();
+        service.createUser("T", ApiModels.Role.USER, true, "one", "One", null, "the very same password".toCharArray()).join();
         String first = stub.last().body();
-        service.createUser("T", ApiModels.Role.USER, true, "two", "Two", "the very same password".toCharArray()).join();
+        service.createUser("T", ApiModels.Role.USER, true, "two", "Two", null, "the very same password".toCharArray()).join();
         String second = stub.last().body();
         assertFalse(extract(first, "salt").equals(extract(second, "salt")));
         assertFalse(extract(first, "authKey").equals(extract(second, "authKey")));
@@ -151,7 +151,7 @@ class LoginFlowTest {
         stub.on("POST", "/v1/register", Reply.json(200, "{\"ok\":true,\"status\":\"PENDING\"}"));
         char[] password = "my own chosen passphrase".toCharArray();
 
-        String status = new AccountService(client, crypto).register("newcomer", "New Comer", password).join();
+        String status = new AccountService(client, crypto).register("newcomer", "New Comer", "new@example.com", password).join();
 
         assertEquals("PENDING", status);
         var request = stub.last();
@@ -172,7 +172,7 @@ class LoginFlowTest {
         stub.on("POST", "/v1/register", Reply.json(403, "{\"ok\":false,\"error\":\"registration_closed\"}"));
         char[] password = "my own chosen passphrase".toCharArray();
         CompletionException e = assertThrows(CompletionException.class,
-                () -> new AccountService(client, crypto).register("newcomer", "New Comer", password).join());
+                () -> new AccountService(client, crypto).register("newcomer", "New Comer", "new@example.com", password).join());
         assertEquals(Kind.REGISTRATION_CLOSED, ((ApiException) e.getCause()).kind());
         assertTrue(allZero(password));
     }
@@ -180,7 +180,7 @@ class LoginFlowTest {
     @Test
     void aSuperAdminCannotBeCreatedFromTheClient() {
         char[] password = "irrelevant password".toCharArray();
-        var future = new AccountService(client, crypto).createUser("T", ApiModels.Role.SUPERADMIN, true, "x", "x", password);
+        var future = new AccountService(client, crypto).createUser("T", ApiModels.Role.SUPERADMIN, true, "x", "x", null, password);
         assertThrows(CompletionException.class, future::join);
         assertTrue(allZero(password));
         assertTrue(stub.requests().isEmpty());
@@ -237,7 +237,7 @@ class LoginFlowTest {
 
     private Session loggedIn() {
         stub.on("POST", "/v1/auth/login", Reply.json(200, LOGIN_OK));
-        return new LoginService(client, crypto).login("bob", "correct horse battery staple".toCharArray()).join();
+        return signedIn(new LoginService(client, crypto).login("bob", "correct horse battery staple".toCharArray()).join());
     }
 
     private static boolean allZero(char[] chars) {
@@ -248,5 +248,9 @@ class LoginFlowTest {
     private static String extract(String json, String field) {
         int i = json.indexOf("\"" + field + "\":\"") + field.length() + 4;
         return json.substring(i, json.indexOf('"', i));
+    }
+
+    private static Session signedIn(ApiModels.LoginStep step) {
+        return ((ApiModels.SignedIn) step).session();
     }
 }

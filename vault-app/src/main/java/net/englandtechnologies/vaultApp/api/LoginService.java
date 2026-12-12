@@ -34,10 +34,10 @@ public final class LoginService {
      *
      * @param username what the user typed (the server normalizes it)
      * @param password the password; wiped by this method
-     * @return the session, or a future failed with {@link ApiException}
+     * @return the session, or the demand for a second factor first, or a future failed with {@link ApiException}
      */
-    public CompletableFuture<Session> login(String username, char[] password) {
-        CompletableFuture<Session> result;
+    public CompletableFuture<ApiModels.LoginStep> login(String username, char[] password) {
+        CompletableFuture<ApiModels.LoginStep> result;
         try {
             result = api.prelogin(username)
                     .thenApplyAsync(pre -> derive(password, pre), cryptoExecutor)
@@ -46,11 +46,49 @@ public final class LoginService {
                             return api.login(username, derived.authKeyText());
                         }
                     })
-                    .thenApply(Session::from);
+                    .thenApply(answer -> switch (answer) {
+                        case ApiModels.LoginResult done -> new ApiModels.SignedIn(Session.from(done));
+                        case ApiModels.MfaChallenge challenge -> new ApiModels.SecondFactorNeeded(challenge);
+                    });
         } catch (RuntimeException e) {
             result = CompletableFuture.failedFuture(e);
         }
         return result.whenComplete((session, error) -> Arrays.fill(password, '\0'));
+    }
+
+    /**
+     * Finishes a sign-in with an authenticator-app code ({@code totp}) or a recovery code ({@code recovery}).
+     */
+    public CompletableFuture<Session> verifySecondFactor(ApiModels.MfaChallenge challenge, String method, String code) {
+        return api.verifySecondFactor(challenge.token(), method, code).thenApply(Session::from);
+    }
+
+    /**
+     * Starts the passkey step. The caller opens {@link ApiModels.Ceremony#url()} in a web browser and then polls.
+     */
+    public CompletableFuture<ApiModels.Ceremony> startPasskey(ApiModels.MfaChallenge challenge) {
+        return api.startPasskeySignIn(challenge.token());
+    }
+
+    /**
+     * @return the session once the browser has finished, or empty while it has not
+     */
+    public CompletableFuture<java.util.Optional<Session>> pollPasskey(ApiModels.MfaChallenge challenge, ApiModels.Ceremony ceremony) {
+        return api.pollPasskeySignIn(challenge.token(), ceremony.id()).thenApply(done -> done.map(Session::from));
+    }
+
+    /**
+     * Starts a sign-in with a passkey alone. The caller opens the address in a web browser and then polls.
+     */
+    public CompletableFuture<ApiModels.PasswordlessStart> startPasswordless() {
+        return api.startPasswordless();
+    }
+
+    /**
+     * @return the session once the browser has finished, or empty while it has not
+     */
+    public CompletableFuture<java.util.Optional<Session>> pollPasswordless(ApiModels.PasswordlessStart start) {
+        return api.pollPasswordless(start).thenApply(done -> done.map(Session::from));
     }
 
     private static DerivedKeys derive(char[] password, Prelogin pre) {

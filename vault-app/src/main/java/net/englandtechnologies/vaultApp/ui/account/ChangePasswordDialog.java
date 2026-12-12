@@ -7,6 +7,7 @@ import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.PasswordField;
+import javafx.scene.control.TextField;
 import javafx.scene.input.InputEvent;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
@@ -21,6 +22,7 @@ import net.englandtechnologies.vaultApp.ui.Messages;
 import net.englandtechnologies.vaultApp.ui.Styles;
 import net.englandtechnologies.vaultApp.ui.widgets.PasswordStrengthIndicator;
 
+import java.util.List;
 import java.util.concurrent.CompletionException;
 
 /**
@@ -42,6 +44,36 @@ public final class ChangePasswordDialog {
     private final Runnable onChanged;
     private final Runnable onLogout;
     private final Runnable onActive;
+    private final EmailPlan emailPlan;
+    private final EmailStep emailStep;
+    private boolean changed;
+    private String emailToSave;
+    private char[] passwordForEmail;
+
+    /**
+     * What the first-login flow still needs about the email address.
+     *
+     * @param existingEmail the address on file, or null if there is none (then it is asked for)
+     * @param needsVerifying the address on file is not confirmed yet
+     * @param mailAvailable the server can mail the confirmation code
+     */
+    public record EmailPlan(String existingEmail, boolean needsVerifying, boolean mailAvailable) {
+        boolean asksForAddress() {
+            return existingEmail == null;
+        }
+
+        boolean needsStep() {
+            return existingEmail == null || (needsVerifying && mailAvailable);
+        }
+    }
+
+    /**
+     * Runs the email step once this window has closed.
+     */
+    @FunctionalInterface
+    public interface EmailStep {
+        void start(String emailToSave, String existingEmail, char[] password, boolean mailAvailable);
+    }
 
     /**
      * @param onChanged called on the FX thread after the password was changed
@@ -49,6 +81,18 @@ public final class ChangePasswordDialog {
      */
     public ChangePasswordDialog(Window owner, Session session, PasswordService passwords, PasswordPolicy policy, boolean forced,
                                 Runnable onChanged, Runnable onLogout, Runnable onActive) {
+        this(owner, session, passwords, policy, forced, onChanged, onLogout, onActive, null, null);
+    }
+
+    /**
+     * @param emailPlan for the first sign-in of an account an administrator created: also asks for and confirms the
+     *                  email address, as part of choosing the password. Null for an ordinary password change.
+     * @param emailStep what to do with it after this window has closed
+     */
+    public ChangePasswordDialog(Window owner, Session session, PasswordService passwords, PasswordPolicy policy, boolean forced,
+                                Runnable onChanged, Runnable onLogout, Runnable onActive, EmailPlan emailPlan, EmailStep emailStep) {
+        this.emailPlan = emailPlan;
+        this.emailStep = emailStep;
         this.owner = owner;
         this.session = session;
         this.passwords = passwords;
@@ -81,6 +125,15 @@ public final class ChangePasswordDialog {
         PasswordField repeatField = new PasswordField();
         repeatField.getStyleClass().add("text-field");
 
+        Label emailLabel = new Label("Email:");
+        TextField emailField = new TextField();
+        emailField.getStyleClass().add("text-field");
+        emailField.setPromptText("you@example.com");
+        Label emailNote = new Label("We will mail a 6-digit code to confirm it exists.");
+        emailNote.getStyleClass().add("info-label");
+        emailNote.setWrapText(true);
+        emailNote.setMaxWidth(300);
+
         Button submit = new Button("Submit");
         submit.getStyleClass().add("button");
         submit.setDefaultButton(true);
@@ -102,8 +155,15 @@ public final class ChangePasswordDialog {
                 Alerts.error(stage, "Error", problem);
                 return;
             }
+            String email = emailField.getText().trim();
+            boolean askEmail = forced && emailPlan != null && emailPlan.asksForAddress();
+            if (askEmail && !RegisterDialog.looksLikeEmail(email)) {
+                Alerts.error(stage, "Email Address", "Enter a valid email address, for example you@example.com.");
+                return;
+            }
             char[] oldPassword = oldText.toCharArray();
             char[] newPassword = newText.toCharArray();
+            char[] keepForEmail = forced && emailPlan != null && emailPlan.needsStep() ? newText.toCharArray() : null;
             oldField.clear();
             newField.clear();
             repeatField.clear();
@@ -111,12 +171,18 @@ public final class ChangePasswordDialog {
             submit.setDisable(true);
             passwords.changePassword(session, oldPassword, newPassword).whenComplete((v, error) -> Platform.runLater(() -> {
                 if (error == null) {
+                    changed = true;
+                    passwordForEmail = keepForEmail;
+                    emailToSave = askEmail ? email : null;
                     onChanged.run();
                     Alerts.info(stage, "Password Changed", "Your password was changed. Your other sessions were signed out.");
                     stage.close();
                     return;
                 }
                 submit.setDisable(false);
+                if (keepForEmail != null) {
+                    java.util.Arrays.fill(keepForEmail, '\0');
+                }
                 Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
                 if (cause instanceof net.englandtechnologies.vaultApp.api.ApiException api
                         && api.kind() == net.englandtechnologies.vaultApp.api.ApiException.Kind.INVALID_CREDENTIALS) {
@@ -128,6 +194,9 @@ public final class ChangePasswordDialog {
         });
 
         VBox layout = new VBox(10, oldLabel, oldField, newLabel, newField, strengthMeter, repeatLabel, repeatField, submit);
+        if (forced && emailPlan != null && emailPlan.asksForAddress()) {
+            layout.getChildren().addAll(layout.getChildren().indexOf(submit), List.of(emailLabel, emailField, emailNote));
+        }
         if (forced) {
             Label notice = new Label("You must choose a new password before you continue.");
             notice.getStyleClass().add("error-label");
@@ -146,10 +215,16 @@ public final class ChangePasswordDialog {
         layout.setPadding(new Insets(20));
         layout.getStyleClass().add("form-container");
 
-        Scene scene = new Scene(layout, 350, forced ? 500 : 420);
+        Scene scene = new Scene(layout, 350, forced ? (emailPlan != null && emailPlan.asksForAddress() ? 640 : 500) : 420);
         Styles.apply(scene, "Styles.css", "app.css");
         scene.addEventFilter(InputEvent.ANY, e -> onActive.run());
         stage.setScene(scene);
         stage.showAndWait();
+        // Only now, with this window gone, may the email step open windows of its own.
+        if (changed && passwordForEmail != null && emailStep != null) {
+            char[] password = passwordForEmail;
+            passwordForEmail = null;
+            emailStep.start(emailToSave, emailPlan.existingEmail(), password, emailPlan.mailAvailable());
+        }
     }
 }

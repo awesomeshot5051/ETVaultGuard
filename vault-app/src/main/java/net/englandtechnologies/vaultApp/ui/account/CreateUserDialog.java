@@ -85,6 +85,9 @@ public final class CreateUserDialog {
         usernameField.getStyleClass().add("text-field");
         TextField nameField = new TextField();
         nameField.getStyleClass().add("text-field");
+        TextField emailField = new TextField();
+        emailField.getStyleClass().add("text-field");
+        emailField.setPromptText("optional");
 
         ComboBox<String> groupBox = new ComboBox<>();
         groupBox.getStyleClass().add("combo-box");
@@ -146,16 +149,22 @@ public final class CreateUserDialog {
                 Alerts.error(dialog, "Password Requirements", problem + "\nA new password was generated. Try again.");
                 return;
             }
+            String email = emailField.getText().trim();
+            if (!email.isEmpty() && !RegisterDialog.looksLikeEmail(email)) {
+                Alerts.error(dialog, "Email Address", "That does not look like an email address. Leave it empty to add one later.");
+                return;
+            }
             Role role = ADMIN.equals(groupBox.getValue()) ? Role.ADMIN : Role.USER;
             boolean enabled = "Enabled".equals(statusBox.getValue());
 
             createButton.setDisable(true);
             regenerate.setDisable(true);
-            accounts.createUser(session.token(), role, enabled, username, fullName, passwordText.toCharArray())
+            accounts.createUser(session.token(), role, enabled, username, fullName, email, passwordText.toCharArray())
                     .whenComplete((created, error) -> Platform.runLater(() -> {
                         if (error == null) {
                             usernameField.setDisable(true);
                             nameField.setDisable(true);
+                            emailField.setDisable(true);
                             groupBox.setDisable(true);
                             statusBox.setDisable(true);
                             result.setText("User " + created.username() + " created. Copy the password now: it is not "
@@ -178,6 +187,8 @@ public final class CreateUserDialog {
         grid.add(usernameField, 1, row++);
         grid.add(new Label("Full Name:"), 0, row);
         grid.add(nameField, 1, row++);
+        grid.add(new Label("Email:"), 0, row);
+        grid.add(emailField, 1, row++);
         grid.add(new Label("Group Type:"), 0, row);
         grid.add(groupBox, 1, row++);
         grid.add(new Label("Status:"), 0, row);
@@ -189,7 +200,7 @@ public final class CreateUserDialog {
         grid.add(createButton, 0, row);
         grid.add(closeButton, 1, row);
 
-        Scene scene = new Scene(grid, 680, 500);
+        Scene scene = new Scene(grid, 680, 540);
         Styles.apply(scene, "Styles.css", "app.css");
         scene.addEventFilter(InputEvent.ANY, e -> onActive.run());
         dialog.setOnHidden(e -> passwordField.clear());

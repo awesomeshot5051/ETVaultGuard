@@ -41,7 +41,8 @@ public final class AdminApi {
             for (JsonNode u : node.path("users")) {
                 result.add(new UserSummary(text(u, "id"), text(u, "username"), text(u, "displayName"),
                         role(text(u, "role")), text(u, "status"),
-                        u.path("lastLoginAt").isNumber() ? u.path("lastLoginAt").asLong() : null));
+                        u.path("lastLoginAt").isNumber() ? u.path("lastLoginAt").asLong() : null,
+                        u.path("mfaRequired").asBoolean(false), u.path("mfaEnabled").asBoolean(false)));
             }
             return result;
         });
@@ -56,6 +57,36 @@ public final class AdminApi {
         if (role != null) body.put("role", role.name());
         if (status != null) body.put("status", status);
         return api.call("PATCH", "/v1/admin/users/" + encode(userId), token, body.toString()).thenApply(n -> null);
+    }
+
+    /**
+     * Removes every second factor of an account (authenticator app, recovery codes, passkeys), for a person who
+     * lost them. The password is untouched.
+     */
+    public CompletableFuture<Void> resetSecondFactors(String token, String userId) {
+        return api.call("POST", "/v1/admin/users/" + encode(userId) + "/mfa-reset", token, null).thenApply(n -> null);
+    }
+
+    /**
+     * Requires (or stops requiring) a second factor of one account.
+     */
+    public CompletableFuture<Void> setMfaRequirement(String token, String userId, boolean required) {
+        String body = api.mapper().createObjectNode().put("required", required).toString();
+        return api.call("PUT", "/v1/admin/users/" + encode(userId) + "/mfa-requirement", token, body).thenApply(n -> null);
+    }
+
+    /**
+     * SuperAdmin only.
+     */
+    public CompletableFuture<ApiModels.MfaPolicy> getMfaPolicy(String token) {
+        return api.call("GET", "/v1/system/mfa-policy", token, null).thenApply(node ->
+                new ApiModels.MfaPolicy(node.path("requiredFor").asString("NONE"), node.path("passkeyLoginAllowed").asBoolean(false)));
+    }
+
+    public CompletableFuture<Void> setMfaPolicy(String token, ApiModels.MfaPolicy policy) {
+        String body = api.mapper().createObjectNode().put("requiredFor", policy.requiredFor())
+                .put("passkeyLoginAllowed", policy.passkeyLoginAllowed()).toString();
+        return api.call("PUT", "/v1/system/mfa-policy", token, body).thenApply(n -> null);
     }
 
     public CompletableFuture<Void> deleteUser(String token, String userId) {

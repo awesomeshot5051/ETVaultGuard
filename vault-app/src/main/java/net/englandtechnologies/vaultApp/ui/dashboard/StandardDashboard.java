@@ -13,7 +13,7 @@ import static net.englandtechnologies.vaultApp.ui.dashboard.DashboardFeature.*;
 public final class StandardDashboard implements DashboardScreen {
 
     static final List<DashboardFeature> FEATURES = List.of(
-            CHANGE_USERNAME, CHANGE_PASSWORD, MANAGE_FILES, VAULT, PASSWORD_MANAGER, SETTINGS, REQUEST_DELETION);
+            CHANGE_USERNAME, CHANGE_PASSWORD, SECURITY, MANAGE_FILES, VAULT, PASSWORD_MANAGER, SETTINGS, REQUEST_DELETION);
 
     private final Session session;
     private final DashboardActions actions;

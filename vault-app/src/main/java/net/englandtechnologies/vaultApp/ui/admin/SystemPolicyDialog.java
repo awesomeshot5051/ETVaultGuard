@@ -35,6 +35,9 @@ import java.util.function.Consumer;
  */
 public final class SystemPolicyDialog {
 
+    private static final String MFA_NONE = "Nobody (each person chooses)";
+    private static final String MFA_ADMINS = "Admins and the SuperAdmin";
+    private static final String MFA_ALL = "Everyone";
     private static final String REGISTRATION_OFF = "Nobody (off)";
     private static final String REGISTRATION_APPROVAL = "Anyone, an admin approves first";
     private static final String REGISTRATION_OPEN = "Anyone, active at once";
@@ -44,6 +47,7 @@ public final class SystemPolicyDialog {
     private final AdminApi admin;
     private final PasswordPolicy current;
     private final String currentRegistration;
+    private final net.englandtechnologies.vaultApp.api.ApiModels.MfaPolicy currentMfa;
     private final Consumer<PasswordPolicy> onSaved;
     private final Runnable onActive;
 
@@ -53,7 +57,9 @@ public final class SystemPolicyDialog {
      * @param onSaved  called on the FX thread with the policy that was saved
      */
     public SystemPolicyDialog(Window owner, Session session, AdminApi admin, PasswordPolicy current,
-                              String registration, Consumer<PasswordPolicy> onSaved, Runnable onActive) {
+                              String registration, net.englandtechnologies.vaultApp.api.ApiModels.MfaPolicy mfa,
+                              Consumer<PasswordPolicy> onSaved, Runnable onActive) {
+        this.currentMfa = mfa;
         this.owner = owner;
         this.session = session;
         this.admin = admin;
@@ -129,6 +135,29 @@ public final class SystemPolicyDialog {
         grid.add(new Label("Who can create an account:"), 0, r);
         grid.add(registration, 1, r++);
 
+        ComboBox<String> mfaRequired = new ComboBox<>();
+        mfaRequired.getStyleClass().add("combo-box");
+        mfaRequired.getItems().addAll(MFA_NONE, MFA_ADMINS, MFA_ALL);
+        mfaRequired.setValue(switch (currentMfa.requiredFor()) {
+            case "ADMINS" -> MFA_ADMINS;
+            case "ALL" -> MFA_ALL;
+            default -> MFA_NONE;
+        });
+        CheckBox passkeyLogin = new CheckBox("Enable passwordless sign in (people can sign in with a passkey instead of the password)");
+        passkeyLogin.getStyleClass().add("checkbox");
+        passkeyLogin.setSelected(currentMfa.passkeyLoginAllowed());
+        grid.add(section("Two-Step Verification"), 0, r++, 2, 1);
+        grid.add(new Label("Required for:"), 0, r);
+        grid.add(mfaRequired, 1, r++);
+        grid.add(passkeyLogin, 0, r++, 2, 1);
+        Label mfaNote = new Label("Someone who is required to use it but has not set it up can sign in only to set it up. "
+                + "Passkeys need the server's web address to be configured. You can also require it for a single person "
+                + "in Manage Users.");
+        mfaNote.setWrapText(true);
+        mfaNote.setMaxWidth(560);
+        mfaNote.getStyleClass().add("info-label");
+        grid.add(mfaNote, 0, r++, 2, 1);
+
         Button save = new Button("Save");
         save.getStyleClass().add("button");
         Button cancel = new Button("Cancel");
@@ -153,10 +182,15 @@ public final class SystemPolicyDialog {
             }
             String mode = REGISTRATION_APPROVAL.equals(registration.getValue()) ? "APPROVAL"
                     : REGISTRATION_OPEN.equals(registration.getValue()) ? "OPEN" : "DISABLED";
+            var mfaPolicy = new net.englandtechnologies.vaultApp.api.ApiModels.MfaPolicy(
+                    MFA_ALL.equals(mfaRequired.getValue()) ? "ALL" : MFA_ADMINS.equals(mfaRequired.getValue()) ? "ADMINS" : "NONE",
+                    passkeyLogin.isSelected());
             save.setDisable(true);
             admin.setPolicy(session.token(), policy)
                     .thenCompose(v -> mode.equals(currentRegistration) ? java.util.concurrent.CompletableFuture.<Void>completedFuture(null)
                             : admin.setRegistrationMode(session.token(), mode))
+                    .thenCompose(v -> mfaPolicy.equals(currentMfa) ? java.util.concurrent.CompletableFuture.<Void>completedFuture(null)
+                            : admin.setMfaPolicy(session.token(), mfaPolicy))
                     .whenComplete((v, error) -> Platform.runLater(() -> {
                 if (error == null) {
                     onSaved.accept(policy);
@@ -179,7 +213,7 @@ public final class SystemPolicyDialog {
         root.setAlignment(Pos.CENTER);
         root.getStyleClass().add("root");
 
-        Scene scene = new Scene(root, 640, 820);
+        Scene scene = new Scene(root, 660, 960);
         Styles.apply(scene, "Styles.css", "dashboard.css", "app.css");
         scene.addEventFilter(InputEvent.ANY, e -> onActive.run());
         stage.setScene(scene);

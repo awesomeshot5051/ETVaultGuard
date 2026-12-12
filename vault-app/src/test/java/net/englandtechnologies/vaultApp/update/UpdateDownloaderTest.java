@@ -27,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Downloading an installer: the token step, and the checks that stop a bad file from ever being returned
- * (and so run): wrong checksum, refused, empty, not a token, cancelled.
+ * (and so run): wrong checksum, refused, empty, not a token, canceled.
  */
 class UpdateDownloaderTest {
 
@@ -42,8 +42,8 @@ class UpdateDownloaderTest {
         stub = new StubServer();
         HttpClient http = HttpClient.newBuilder().sslContext(TlsTrust.sslContextTrusting(stub.certificate())).build();
         downloader = new UpdateDownloader(http, stub.url() + "/download");
-        stub.on("GET", "/download", Reply.json(200, TOKEN));
-        stub.on("GET", "/download?token=" + TOKEN + "&os=windows",
+        stub.on("GET", "/download?type=exe", Reply.json(200, TOKEN));
+        stub.on("GET", "/download?type=exe&token=" + TOKEN,
                 Reply.with(200, new String(INSTALLER, java.nio.charset.StandardCharsets.ISO_8859_1), Map.of("Content-Type", "application/octet-stream")));
     }
 
@@ -83,7 +83,7 @@ class UpdateDownloaderTest {
         Files.deleteIfExists(file);
         var requests = stub.requests();
         assertEquals(2, requests.size());
-        assertEquals("token=" + TOKEN + "&os=windows", requests.get(1).query());
+        assertEquals("type=exe&token=" + TOKEN, requests.get(1).query());
     }
 
     @Test
@@ -109,29 +109,29 @@ class UpdateDownloaderTest {
 
     @Test
     void aRefusedDownloadFailsAndLeavesNothing() throws Exception {
-        stub.on("GET", "/download?token=" + TOKEN + "&os=windows", Reply.json(403, "no"));
+        stub.on("GET", "/download?type=exe&token=" + TOKEN, Reply.json(403, "no"));
         assertThrows(IOException.class, () -> downloader.download(UpdateTarget.WINDOWS, "8.8.8", null, p -> {}, () -> false));
         assertTrue(noLeftovers("ETVaultGuardSetup-8.8.8-"));
     }
 
     @Test
     void anEmptyDownloadFails() throws Exception {
-        stub.on("GET", "/download?token=" + TOKEN + "&os=windows", Reply.with(200, "", Map.of()));
+        stub.on("GET", "/download?type=exe&token=" + TOKEN, Reply.with(200, "", Map.of()));
         assertThrows(IOException.class, () -> downloader.download(UpdateTarget.WINDOWS, "9.9.9", null, p -> {}, () -> false));
         assertTrue(noLeftovers("ETVaultGuardSetup-9.9.9-"));
     }
 
     @Test
     void aTokenRequestThatFailsStopsEverything() {
-        stub.on("GET", "/download", Reply.json(500, "oops"));
+        stub.on("GET", "/download?type=exe", Reply.json(500, "oops"));
         assertThrows(IOException.class, () -> downloader.download(UpdateTarget.WINDOWS, "10.1", null, p -> {}, () -> false));
         assertEquals(1, stub.requests().size(), "no file request after a failed token request");
     }
 
     @Test
     void aTokenThatIsNotATokenIsRefusedBeforeItIsPutInAnAddress() {
-        for (String bad : new String[]{"", "a b c d e f g h", "x&os=linux&evil=1", "<html>error</html>", "tok\nnewline", "short"}) {
-            stub.on("GET", "/download", Reply.json(200, bad));
+        for (String bad : new String[]{"", "a b c d e f g h", "x&type=deb&evil=1", "<html>error</html>", "tok\nnewline", "short"}) {
+            stub.on("GET", "/download?type=exe", Reply.json(200, bad));
             assertThrows(IOException.class, () -> downloader.download(UpdateTarget.WINDOWS, "10.1", null, p -> {}, () -> false), bad);
         }
         assertEquals(6, stub.requests().size(), "only the token requests were made");
@@ -147,7 +147,8 @@ class UpdateDownloaderTest {
 
     @Test
     void theLinuxInstallerIsAskedForWithItsOwnParameterAndExtension() throws Exception {
-        stub.on("GET", "/download?token=" + TOKEN + "&os=linux", Reply.json(200, "deb-bytes"));
+        stub.on("GET", "/download?type=deb", Reply.json(200, TOKEN));
+        stub.on("GET", "/download?type=deb&token=" + TOKEN, Reply.json(200, "deb-bytes"));
         Path file = downloader.download(UpdateTarget.LINUX, "10.1", null, p -> {}, () -> false);
         assertTrue(file.getFileName().toString().endsWith(".deb"));
         Files.deleteIfExists(file);

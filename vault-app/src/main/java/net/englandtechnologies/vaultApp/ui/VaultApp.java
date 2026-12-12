@@ -11,6 +11,7 @@ import net.englandtechnologies.vaultApp.api.AdminApi;
 import net.englandtechnologies.vaultApp.api.ApiClient;
 import net.englandtechnologies.vaultApp.api.LoginService;
 import net.englandtechnologies.vaultApp.api.PasswordService;
+import net.englandtechnologies.vaultApp.api.SecurityService;
 import net.englandtechnologies.vaultApp.api.SessionManager;
 import net.englandtechnologies.vaultApp.api.SwitchUserService;
 import net.englandtechnologies.vaultApp.ui.update.UpdateDialogs;
@@ -49,7 +50,13 @@ public final class VaultApp extends Application {
             AdminApi admin = new AdminApi(api);
             AppServices services = new AppServices(api, new LoginService(api, cryptoExecutor),
                     new AccountService(api, cryptoExecutor), new PasswordService(api, cryptoExecutor), admin,
-                    new SwitchUserService(api, admin, cryptoExecutor), sessions);
+                    new SwitchUserService(api, admin, cryptoExecutor), sessions,
+                    new SecurityService(api, cryptoExecutor), url -> {
+                        // Only secure addresses are ever handed to the browser.
+                        if (url.startsWith("https://")) {
+                            getHostServices().showDocument(url);
+                        }
+                    });
             navigator[0] = new Navigator(stage, services);
 
             stage.setTitle("ETVaultGuard");

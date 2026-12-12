@@ -52,6 +52,16 @@ public final class RegisterDialog {
         this.onRegistered = onRegistered;
     }
 
+    /**
+     * A first check so an obvious typo is caught before the request. The server checks again, and a mailed
+     * code proves the address.
+     */
+    static boolean looksLikeEmail(String email) {
+        int at = email.indexOf('@');
+        return at > 0 && at == email.lastIndexOf('@') && email.indexOf('.', at) > at + 1
+                && !email.endsWith(".") && email.chars().noneMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c));
+    }
+
     public void showAndWait() {
         Stage dialog = new Stage();
         dialog.initModality(Modality.APPLICATION_MODAL);
@@ -72,6 +82,9 @@ public final class RegisterDialog {
         usernameField.setPromptText("For example alice");
         TextField nameField = new TextField();
         nameField.getStyleClass().add("text-field");
+        TextField emailField = new TextField();
+        emailField.getStyleClass().add("text-field");
+        emailField.setPromptText("you@example.com");
 
         PasswordField passwordField = new PasswordField();
         passwordField.getStyleClass().add("text-field");
@@ -110,9 +123,14 @@ public final class RegisterDialog {
         create.setOnAction(e -> {
             String username = usernameField.getText().trim();
             String fullName = nameField.getText().trim();
+            String email = emailField.getText().trim();
             String text = show.isSelected() ? passwordText.getText() : passwordField.getText();
-            if (username.isEmpty() || fullName.isEmpty() || text.isEmpty()) {
+            if (username.isEmpty() || fullName.isEmpty() || email.isEmpty() || text.isEmpty()) {
                 Alerts.error(dialog, "Missing Fields", "All fields must be filled out.");
+                return;
+            }
+            if (!looksLikeEmail(email)) {
+                Alerts.error(dialog, "Email Address", "Enter a valid email address, for example you@example.com.");
                 return;
             }
             PasswordPolicy policy = info.policy();
@@ -127,7 +145,7 @@ public final class RegisterDialog {
             confirmField.clear();
 
             create.setDisable(true);
-            accounts.register(username, fullName, password).whenComplete((status, error) -> Platform.runLater(() -> {
+            accounts.register(username, fullName, email, password).whenComplete((status, error) -> Platform.runLater(() -> {
                 if (error == null) {
                     dialog.close();
                     onRegistered.accept(username, status);
@@ -154,6 +172,8 @@ public final class RegisterDialog {
         grid.add(confirmField, 1, r++);
         grid.add(new Label("Full Name:"), 0, r);
         grid.add(nameField, 1, r++);
+        grid.add(new Label("Email:"), 0, r);
+        grid.add(emailField, 1, r++);
         grid.add(create, 0, r);
         grid.add(cancel, 1, r);
 
@@ -161,7 +181,7 @@ public final class RegisterDialog {
         layout.setAlignment(Pos.CENTER);
         layout.setPadding(new Insets(20));
         layout.getStyleClass().add("form-container");
-        Scene scene = new Scene(layout, 480, 520);
+        Scene scene = new Scene(layout, 480, 580);
         Styles.apply(scene, "Styles.css", "app.css");
         dialog.setScene(scene);
         dialog.showAndWait();

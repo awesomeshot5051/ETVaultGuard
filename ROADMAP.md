@@ -16,7 +16,7 @@ Plans, not promises. Order and scope can change. Shipped changes are in [CHANGEL
 
 - **Password recovery** that does not give the server access to user data.
 - **Install-key request signing**, binding a session to an installation. The server columns already exist.
-- **Two-factor authentication** at sign-in.
+- **Password reset by email.** Accounts now have an email address that can be verified; the reset itself is not built yet.
 - **Manage Database replacement.** The old screen was removed for security reasons. Replace it with typed
   administration screens backed by API endpoints, for example an audit view.
 - **Installer signing** for Windows, to remove SmartScreen warnings.

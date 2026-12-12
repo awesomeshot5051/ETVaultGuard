@@ -15,7 +15,7 @@ import static net.englandtechnologies.vaultApp.ui.dashboard.DashboardFeature.*;
 public final class AdminDashboard implements DashboardScreen {
 
     static final List<DashboardFeature> FEATURES = List.of(
-            CHANGE_USERNAME, CHANGE_PASSWORD, MANAGE_USERS, CREATE_USER, VIEW_LOGS, MANAGE_FILES, VAULT,
+            CHANGE_USERNAME, CHANGE_PASSWORD, SECURITY, MANAGE_USERS, CREATE_USER, VIEW_LOGS, MANAGE_FILES, VAULT,
             PASSWORD_MANAGER, SETTINGS, ACCESS_CONTROL, REQUEST_DELETION);
 
     private final Session session;

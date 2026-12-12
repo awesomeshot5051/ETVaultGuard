@@ -26,6 +26,11 @@ final class NavigatorActions implements DashboardActions {
     }
 
     @Override
+    public void security() {
+        navigator.showSecurity();
+    }
+
+    @Override
     public void manageUsers() {
         navigator.showManageUsers();
     }

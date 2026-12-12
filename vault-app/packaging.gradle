@@ -228,8 +228,9 @@ tasks.register('publishLinux', Copy) {
     description = 'Copies the deb and rpm into dist/<version>/'
     dependsOn 'buildDeb', 'buildRpm'
     into distRoot
+    // build/distributions keeps the packages of every earlier version, so only this version's are taken.
     from(layout.buildDirectory.dir('distributions')) {
-        include '*.deb', '*.rpm'
+        include "etvaultguard_${versionText}-1_amd64.deb", "etvaultguard-${versionText}-1.x86_64.rpm"
     }
 }
 
@@ -269,7 +270,7 @@ tasks.register('buildArch', Exec) {
     }
     doLast {
         copy {
-            from(archDir) { include '*.pkg.tar.*' }
+            from(archDir) { include "*-${versionText}-*.pkg.tar.*" }
             into distRoot
         }
     }
@@ -349,6 +350,62 @@ tasks.register('releaseChecksums') {
         new File(distRoot, 'SHA256SUMS').text = sums.toString()
         new File(distRoot, 'release-notes-checksums.txt').text = notes.toString()
         logger.lifecycle("Paste these lines into the release notes so the program can verify the download:\n${notes}")
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Download service folder
+//
+//   ./gradlew publishDownloads                      copies this version's installers into /mnt/ETVaultGuard
+//   ./gradlew publishDownloads -PdryRun=true        shows what it would copy and delete, changes nothing
+//   -PdownloadDir=/some/folder                      uses another folder (the mounted Cloudflare bucket)
+//
+// The .exe, .deb and .rpm from dist/<version>/ are copied in and checked (same size). Only after that are the
+// older ETVaultGuard installers (other versions of those three kinds) removed, so a failed copy never leaves the
+// folder empty. Nothing else in the folder is touched. Not part of BuildFull: it changes something outside this
+// computer, so run it yourself after BuildFull and before publishGithubRelease.
+// ---------------------------------------------------------------------------------------------
+
+tasks.register('publishDownloads') {
+    group = 'publishing'
+    description = 'Copies the exe, deb and rpm into the mounted download folder and removes older ones'
+    doLast {
+        boolean dryRun = findProperty('dryRun') == 'true'
+        File target = new File(findProperty('downloadDir') ?: '/mnt/ETVaultGuard')
+        if (!target.isDirectory()) {
+            throw new GradleException("The download folder ${target} does not exist. Is the Cloudflare bucket mounted?")
+        }
+        def wanted = [
+                new File(distRoot, "ETVaultGuardSetup-${versionText}.exe"),
+                new File(distRoot, "etvaultguard_${versionText}-1_amd64.deb"),
+                new File(distRoot, "etvaultguard-${versionText}-1.x86_64.rpm"),
+        ]
+        def missing = wanted.findAll { !it.isFile() }
+        if (!missing.isEmpty()) {
+            throw new GradleException("Not built yet, run BuildFull first: ${missing*.name.join(', ')}")
+        }
+        def isInstaller = { File f ->
+            f.isFile() && (f.name ==~ /(?i)ETVaultGuardSetup-.*\.exe/ || f.name ==~ /(?i)etvaultguard[_-].*\.(deb|rpm)/)
+        }
+        def names = wanted*.name as Set
+        def old = (target.listFiles() ?: []).findAll { isInstaller(it) && !names.contains(it.name) }
+
+        wanted.each { f ->
+            logger.lifecycle("${dryRun ? 'Would copy' : 'Copying'} ${f.name} (${f.length()} bytes) to ${target}")
+            if (!dryRun) {
+                def copy = new File(target, f.name)
+                java.nio.file.Files.copy(f.toPath(), copy.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+                if (copy.length() != f.length()) {
+                    throw new GradleException("${copy} is ${copy.length()} bytes, expected ${f.length()}. Older files were kept.")
+                }
+            }
+        }
+        old.each { f ->
+            logger.lifecycle("${dryRun ? 'Would remove' : 'Removing'} ${f.name}")
+            if (!dryRun && !f.delete()) {
+                throw new GradleException("Could not remove ${f}")
+            }
+        }
     }
 }
 

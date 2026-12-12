@@ -44,8 +44,14 @@ public final class ApiModels {
      * @param displayName        name to show
      * @param mustChangePassword true if the user has to change the password before anything else
      * @param role               what kind of account this is
+     * @param mfaSetupRequired   a second factor is required of this account and it has none yet: it must set one up
+     *                           before anything else (the server refuses everything else until then)
      */
-    public record UserInfo(String id, String username, String displayName, boolean mustChangePassword, Role role) {
+    public record UserInfo(String id, String username, String displayName, boolean mustChangePassword, Role role,
+                           boolean mfaSetupRequired) {
+        public UserInfo(String id, String username, String displayName, boolean mustChangePassword, Role role) {
+            this(id, username, displayName, mustChangePassword, role, false);
+        }
     }
 
     /**
@@ -61,9 +67,18 @@ public final class ApiModels {
      * @param salt        16 random bytes chosen by the client
      * @param params      the server's current defaults, used for the derivation
      * @param authKeyText base64url auth key
+     * @param email       the address to reach the person at, or null (required when registering, optional otherwise)
      */
     public record NewAccount(String username, String displayName, byte[] salt, KdfParameters params, int version,
-                             String authKeyText) {
+                             String authKeyText, String email) {
+        /**
+         * An account without an email address.
+         */
+        public NewAccount(String username, String displayName, byte[] salt, KdfParameters params, int version,
+                          String authKeyText) {
+            this(username, displayName, salt, params, version, authKeyText, null);
+        }
+
         @Override
         public String toString() {
             return "NewAccount[username=" + username + ", authKey=redacted]";
@@ -92,7 +107,11 @@ public final class ApiModels {
      * @param lastLoginAt epoch milliseconds, or null (never, or not visible to the caller)
      */
     public record UserSummary(String id, String username, String displayName, Role role, String status,
-                              Long lastLoginAt) {
+                              Long lastLoginAt, boolean mfaRequired, boolean mfaEnabled) {
+        public UserSummary(String id, String username, String displayName, Role role, String status, Long lastLoginAt) {
+            this(id, username, displayName, role, status, lastLoginAt, false, false);
+        }
+
         public boolean isEnabled() {
             return "ACTIVE".equals(status);
         }
@@ -114,7 +133,11 @@ public final class ApiModels {
      * @param mode   DISABLED, APPROVAL (an admin must approve) or OPEN (active at once)
      * @param policy the password policy to enforce when the user picks a password
      */
-    public record RegistrationInfo(String mode, net.englandtechnologies.passwords.PasswordPolicy policy) {
+    public record RegistrationInfo(String mode, net.englandtechnologies.passwords.PasswordPolicy policy, boolean passkeyLogin) {
+        public RegistrationInfo(String mode, net.englandtechnologies.passwords.PasswordPolicy policy) {
+            this(mode, policy, false);
+        }
+
         public boolean isOpen() {
             return "APPROVAL".equals(mode) || "OPEN".equals(mode);
         }
@@ -158,7 +181,7 @@ public final class ApiModels {
      * Result of a successful login. {@link #toString()} hides the token.
      */
     public record LoginResult(String token, Instant expiresAt, Duration idleTimeout, UserInfo user,
-                              List<String> allowedActions) {
+                              List<String> allowedActions) implements LoginAnswer {
         @Override
         public String toString() {
             return "LoginResult[user=" + user.displayName() + ", token=redacted]";
@@ -169,5 +192,116 @@ public final class ApiModels {
      * Result of a keepalive.
      */
     public record Keepalive(Instant expiresAt, Duration idleTimeout, List<String> allowedActions) {
+    }
+
+    /**
+     * What the login request answered: a session, or the demand for a second factor first.
+     */
+    public sealed interface LoginAnswer permits LoginResult, MfaChallenge {
+    }
+
+    /**
+     * The password was right but the account has a second factor. There is no session yet.
+     *
+     * @param token            proves the first step to the second-factor calls; {@link #toString()} hides it
+     * @param expiresInSeconds how long the person has
+     * @param methods          what can be used: {@code totp}, {@code recovery}, {@code passkey}
+     */
+    public record MfaChallenge(String token, int expiresInSeconds, List<String> methods) implements LoginAnswer {
+        public boolean offers(String method) {
+            return methods.contains(method);
+        }
+
+        @Override
+        public String toString() {
+            return "MfaChallenge[methods=" + methods + ", token=redacted]";
+        }
+    }
+
+    /**
+     * The outcome of the login flow as the screens see it.
+     */
+    public sealed interface LoginStep permits SignedIn, SecondFactorNeeded {
+    }
+
+    public record SignedIn(Session session) implements LoginStep {
+    }
+
+    public record SecondFactorNeeded(MfaChallenge challenge) implements LoginStep {
+    }
+
+    /**
+     * A passkey step that happens in the web browser: open {@code url}, then poll with {@code id}.
+     */
+    public record Ceremony(String id, String url, int expiresInSeconds) {
+        @Override
+        public String toString() {
+            return "Ceremony[url=redacted]";
+        }
+    }
+
+    /**
+     * Progress of a passkey step started by the app.
+     *
+     * @param status        PENDING, DONE or FAILED
+     * @param passkeyName   the new passkey's name, when a registration is DONE
+     * @param recoveryCodes recovery codes created by this step (the account's first second factor), else empty
+     */
+    public record PasskeyProgress(String status, String passkeyName, List<String> recoveryCodes) {
+        public boolean isDone() {
+            return "DONE".equals(status);
+        }
+
+        public boolean isFailed() {
+            return "FAILED".equals(status);
+        }
+    }
+
+    public record PasskeyInfo(String id, String name, long createdAt, Long lastUsedAt) {
+    }
+
+    /**
+     * Everything the Security window shows.
+     *
+     * @param email             the address on the account, or null
+     * @param emailAvailable    the server can send the verification code
+     * @param passkeysAvailable the server is set up for passkeys
+     */
+    public record SecurityStatus(String email, boolean emailVerified, boolean emailAvailable, boolean totpEnabled,
+                                 int recoveryCodesLeft, boolean passkeysAvailable, List<PasskeyInfo> passkeys,
+                                 boolean mfaRequired, boolean passkeyLogin, boolean passkeyLoginAllowed) {
+        public boolean hasSecondFactor() {
+            return totpEnabled || !passkeys.isEmpty();
+        }
+    }
+
+    /**
+     * The SuperAdmin's two system-wide choices about second factors.
+     *
+     * @param requiredFor         NONE, ADMINS (admins and the SuperAdmin) or ALL
+     * @param passkeyLoginAllowed accounts may choose to sign in with a passkey instead of the password
+     */
+    public record MfaPolicy(String requiredFor, boolean passkeyLoginAllowed) {
+    }
+
+    /**
+     * A passkey-only sign-in that was started by the app. The poll token stays in the app; the browser, which
+     * only knows the address in {@code ceremony}, cannot collect the session.
+     */
+    public record PasswordlessStart(Ceremony ceremony, String pollToken) {
+        @Override
+        public String toString() {
+            return "PasswordlessStart[redacted]";
+        }
+    }
+
+    /**
+     * The secret for an authenticator app, as text to type and as the address a QR code carries.
+     */
+    public record TotpSetup(String secret, String uri) {
+        @Override
+        public String toString() {
+            return "TotpSetup[redacted]";
+        }
     }
 }

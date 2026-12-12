@@ -236,7 +236,7 @@ public class CustomMultiFileChooser {
      * @param parentStage   The parent stage
      * @param initialFolder The initial folder to display
      * @param type          The type of selection (FILE, FOLDER, or BOTH)
-     * @return List of selected files, or an empty list if cancelled
+     * @return List of selected files, or an empty list if canceled
      */
     public static List<File> showAndWait(Stage parentStage, Path initialFolder, SELECTION_TYPE type) {
         CustomMultiFileChooser chooser = new CustomMultiFileChooser(false, type);
@@ -259,7 +259,7 @@ public class CustomMultiFileChooser {
      * Shows the file chooser and waits for user selection, starting from current directory
      *
      * @param stage The parent stage
-     * @return List of selected files, or null if cancelled
+     * @return List of selected files, or null if canceled
      */
     public static List<?> showAndWait(Stage stage, SELECTION_TYPE type) {
         File currentDir = new File(System.getProperty("user.dir"));

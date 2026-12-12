@@ -18,6 +18,7 @@ public enum DashboardFeature {
 
     CHANGE_USERNAME("Change Username", "account.change_username", DashboardActions::changeUsername),
     CHANGE_PASSWORD("Change Password", "account.change_password", DashboardActions::changePassword),
+    SECURITY("Security", null, DashboardActions::security),
     MANAGE_USERS("Manage Users", "users.manage", DashboardActions::manageUsers),
     CREATE_USER("Create User", "users.create", DashboardActions::createUser),
     VIEW_LOGS("View Logs", "logs.view", DashboardActions::viewLogs),

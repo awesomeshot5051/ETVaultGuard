@@ -44,6 +44,13 @@ class DashboardRolesTest {
     }
 
     @Test
+    void everyoneCanOpenTheSecuritySettings() {
+        for (List<DashboardFeature> features : List.of(StandardDashboard.FEATURES, AdminDashboard.FEATURES, SuperAdminDashboard.FEATURES)) {
+            assertTrue(features.contains(SECURITY));
+        }
+    }
+
+    @Test
     void noRoleListsAFeatureTwice() {
         for (List<DashboardFeature> features : List.of(StandardDashboard.FEATURES, AdminDashboard.FEATURES, SuperAdminDashboard.FEATURES)) {
             assertEquals(features.size(), features.stream().distinct().count());

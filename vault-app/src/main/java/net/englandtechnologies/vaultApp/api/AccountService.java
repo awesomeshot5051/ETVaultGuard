@@ -36,40 +36,41 @@ public final class AccountService {
      * Creates a user or an admin as the signed-in user. Takes ownership of {@code password}.
      *
      * @param token the session token of the signed-in creator
+     * @param email the new user's address, or null
      * @param role    USER or ADMIN
      * @param enabled false creates the account disabled
      */
     public CompletableFuture<CreatedUser> createUser(String token, Role role, boolean enabled, String username,
-                                                     String displayName, char[] password) {
+                                                     String displayName, String email, char[] password) {
         if (role == Role.SUPERADMIN) {
             Arrays.fill(password, '\0');
             return CompletableFuture.failedFuture(new IllegalArgumentException("A SuperAdmin cannot be created here."));
         }
-        return finish(password, prepare(username, displayName, password)
+        return finish(password, prepare(username, displayName, email, password)
                 .thenCompose(account -> api.createUser(token, role, enabled, account)));
     }
 
     /**
      * Registers a new account for the person using this computer (no session needed). Takes
-     * ownership of {@code password} and wipes it.
+     * ownership of {@code password} and wipes it. The email address is required by the server.
      *
      * @return ACTIVE (they can sign in now) or PENDING (an administrator must approve first)
      */
-    public CompletableFuture<String> register(String username, String displayName, char[] password) {
-        return finish(password, prepare(username, displayName, password).thenCompose(api::register));
+    public CompletableFuture<String> register(String username, String displayName, String email, char[] password) {
+        return finish(password, prepare(username, displayName, email, password).thenCompose(api::register));
     }
 
-    private CompletableFuture<NewAccount> prepare(String username, String displayName, char[] password) {
-        return api.kdfDefaults().thenApplyAsync(defaults -> derive(username, displayName, password, defaults),
+    private CompletableFuture<NewAccount> prepare(String username, String displayName, String email, char[] password) {
+        return api.kdfDefaults().thenApplyAsync(defaults -> derive(username, displayName, email, password, defaults),
                 cryptoExecutor);
     }
 
-    private NewAccount derive(String username, String displayName, char[] password, KdfDefaults defaults) {
+    private NewAccount derive(String username, String displayName, String email, char[] password, KdfDefaults defaults) {
         byte[] salt = new byte[ClientKeyDerivation.SALT_BYTES];
         random.nextBytes(salt);
         try (DerivedKeys keys = ClientKeyDerivation.derive(password, salt, defaults.params())) {
             return new NewAccount(username, displayName, salt, defaults.params(), defaults.version(),
-                    keys.authKeyText());
+                    keys.authKeyText(), email == null || email.isBlank() ? null : email.trim());
         } catch (IllegalArgumentException | IllegalStateException e) {
             throw new ApiException(ApiException.Kind.PROTOCOL, "Key derivation failed.", e);
         }

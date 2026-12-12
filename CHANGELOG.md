@@ -6,6 +6,41 @@ All notable changes to ETVaultGuard, newest first. A version's section is used a
 A release is a *mandatory* update when "Update Required" is in its title or in a heading of its notes. Text under a
 heading containing `!IMPORTANT!` is shown to users in the update window.
 
+## [11.1] - 2026-12-12
+
+### Fixed
+- **Updates could not be downloaded.** "Download & Install" failed with "download not authorized" on every system,
+  because the program asked the download service for the installer in a way it no longer accepts. It now asks for the
+  installer type (`exe`, `deb` or `pkg`) the way the service expects.
+- **The changelog was unreadable in the update window.** Its text box was white with light text; it now follows the
+  dark theme like the rest of the program.
+- British spellings in the program's text and documents are now American ("authorized", "organized", "analyze",
+  "colors", "canceled").
+
+## [11.0] - 2026-12-11
+
+Works with ETVaultGuard API server 3.0.0 or later (run its `migrate` first).
+
+### Added
+- **Email address.** Creating an account now asks for one (an administrator can add it for someone they create). You can
+  add, change and verify yours under **Security**. It is for reaching you and for password reset later.
+- **Two-step verification.** Under **Security** you can turn on an authenticator app (Google Authenticator, Microsoft
+  Authenticator, Aegis, Authy, a password manager and so on; scan the QR code or type the key) and add passkeys. After
+  that, signing in asks for a code, a recovery code, or a passkey once the password is accepted. Ten one-time recovery
+  codes are shown once when you turn on your first factor.
+- **Passkeys** work through your web browser (Apple Passwords, Google Password Manager, Windows Hello, a password manager's
+  passkeys or a security key). The program opens a page, you follow your device's prompt, and the program signs you in.
+- **Confirm your email inside the program.** A 6-digit code is mailed when the account gets its address. After you sign in,
+  the program offers to confirm it (or use Security, Verify Email). For an account an administrator created, choosing your
+  first password also asks for the email address and confirms it.
+- **Required two-step verification.** An administrator can require it of a person (Manage Users, "Require 2FA"), and the
+  SuperAdmin of all admins or everyone (System Configuration). Someone who is required to use it is taken straight to the
+  Security window to set it up, and cannot turn it off again.
+- **Passwordless sign in.** The SuperAdmin turns on "Enable passwordless sign in" in System Configuration; each person then turns it on for their account under Security (it needs a saved passkey). The login screen
+  gets a "Sign in with a passkey" button that needs no username or password.
+- **Reset 2FA** in Manage Users, for an administrator helping someone who lost their phone and codes.
+- Changing the email address, the authenticator app, passkeys or recovery codes asks for your password again.
+
 ## [10.0] - 2026-12-04
 
 ### !IMPORTANT!
