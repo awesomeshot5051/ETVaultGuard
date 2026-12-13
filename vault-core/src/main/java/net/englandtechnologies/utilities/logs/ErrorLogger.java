@@ -22,8 +22,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class ErrorLogger {
 
     // Directory where error logs are stored
-    private static final String LOG_DIR = System.getProperty("user.home") + File.separator
-            + "EnglandTechnologies" + File.separator + "ETVaultGuard" + File.separator + "logs";
+    private static final String LOG_DIR = net.englandtechnologies.utilities.AppDirectories.logs().toString();
 
     private static final String ERROR_LOG_FILENAME = "error.log";
 

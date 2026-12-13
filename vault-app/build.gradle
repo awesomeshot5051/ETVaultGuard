@@ -10,6 +10,12 @@ plugins {
 dependencies {
     implementation project(':vault-core')
 
+    // Reserved for the device secret (a later phase, opt-in hardening). No code uses these yet.
+    // Kept out of vault-core on purpose so the crypto core stays small. Pinned directly, without the
+    // Tentackle BOM, because the BOM's constraints also raised JavaFX, logback and slf4j.
+    implementation 'org.tentackle:tentackle-core:25.21.0.0'
+    implementation 'org.tentackle:tentackle-keyring:25.21.0.0'
+
     // JSON for the API client.
     implementation 'tools.jackson.core:jackson-databind:3.1.8'
 

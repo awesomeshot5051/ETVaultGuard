@@ -1,5 +1,6 @@
 <configuration>
-    <property name="LOG_DIR" value="${user.home}/EnglandTechnologies/ETVaultGuard/logs"/>
+    <!-- The same folder as AppDirectories.logs(): -Detvg.dataDir, then ETVG_DATA_DIR, then the home folder. -->
+    <property name="LOG_DIR" value="${etvg.dataDir:-${ETVG_DATA_DIR:-${user.home}/EnglandTechnologies/ETVaultGuard}}/logs"/>
 
     <!-- Console output for development runs -->
     <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">

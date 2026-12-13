@@ -39,9 +39,7 @@ import java.util.logging.Level;
  */
 public class logger {
     // Path to the log file - located in user's home directory under ETVaultGuard logs
-    public static final Path LOG_FILE_PATH = Paths.get(
-            System.getProperty("user.home"), "EnglandTechnologies", "ETVaultGuard", "logs", "log.txt"
-    );
+    public static final Path LOG_FILE_PATH = net.englandtechnologies.utilities.AppDirectories.logs().resolve("log.txt");
 
     // Static logger instance - shared across the application for consistent logging
     private static final logger instance = new logger();

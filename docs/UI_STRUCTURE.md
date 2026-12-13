@@ -33,7 +33,7 @@ How the screens are organized, and why.
 
 ### Wiring a feature
 
-Create User, Change Password, Change Username, Manage Users, View Logs, Manage Database (shows a message that it was removed for security reasons), System Configuration, Manage Files and Folders, Switch User, Access Control and Request Deletion are wired. Vault, Password Manager and Settings are not rebuilt yet and show "... is not available yet." To wire one, build its screen and change its single method in `NavigatorActions`. Nothing else changes.
+Create User, Change Password, Change Username, Manage Users, View Logs, Manage Database (shows a message that it was removed for security reasons), System Configuration, Manage Files and Folders, Switch User, Access Control and Request Deletion are wired. The Vault opens `ui.vault.VaultWindow`, which sets it up and unlocks it and then shows `ui.vault.Explorer` (folder tree, path bar, search, Encrypt, Decrypt, rename, move, copy, trash, drag and drop), with `TextEditorWindow`, `ImageViewerWindow`, `EditingPanel` (files open in other programs), `HiddenDataDialog` and `VaultDialogs` beside it. The logic is in the `vault` package (`VaultService`, `VaultStore`, `EditSessions`, `VaultCache`, `SecureDelete`, `DataMigration`, `stego/Steganography`) and the screens only call it. Password Manager and Settings are not rebuilt yet and show "... is not available yet." To wire one, build its screen and change its single method in `NavigatorActions`. Nothing else changes.
 
 Left out on purpose: the Global option of Access Control (see below).
 

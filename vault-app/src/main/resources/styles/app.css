@@ -47,3 +47,58 @@
 .list-view .list-cell:filled:selected {
     -fx-background-color: #2d2d4a;
 }
+
+/* The vault explorer: its folder tree, divider, links and compact buttons in the same dark theme. */
+.tree-view {
+    -fx-background-color: #1f1f1f;
+    -fx-control-inner-background: #1f1f1f;
+    -fx-border-color: #444;
+    -fx-border-width: 0 1 0 0;
+}
+
+.tree-view .tree-cell {
+    -fx-background-color: transparent;
+    -fx-text-fill: #e0e0e0;
+    -fx-padding: 4 4 4 2;
+}
+
+.tree-view .tree-cell .label {
+    -fx-background-color: transparent;
+}
+
+.tree-view .tree-cell:filled:hover {
+    -fx-background-color: rgba(0, 191, 255, 0.08);
+}
+
+.tree-view .tree-cell:filled:selected {
+    -fx-background-color: #2d2d4a;
+}
+
+.tree-view .tree-cell .tree-disclosure-node .arrow {
+    -fx-background-color: #b0b0b0;
+}
+
+.split-pane {
+    -fx-background-color: transparent;
+    -fx-padding: 0;
+}
+
+.split-pane > .split-pane-divider {
+    -fx-background-color: #333;
+    -fx-padding: 0 1 0 1;
+}
+
+.hyperlink {
+    -fx-text-fill: #00bfff;
+}
+
+.table-cell .label {
+    -fx-background-color: transparent;
+}
+
+/* Small buttons for the explorer's toolbar, so it does not need a very wide window. */
+.button.vault-tool {
+    -fx-padding: 5 10;
+    -fx-font-size: 12px;
+    -fx-font-weight: 600;
+}

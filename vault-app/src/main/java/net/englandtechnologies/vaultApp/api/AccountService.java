@@ -57,7 +57,12 @@ public final class AccountService {
      * @return ACTIVE (they can sign in now) or PENDING (an administrator must approve first)
      */
     public CompletableFuture<String> register(String username, String displayName, String email, char[] password) {
-        return finish(password, prepare(username, displayName, email, password).thenCompose(api::register));
+        return finish(password, prepare(username, displayName, email, password)
+                .thenCompose(account -> api.register(account).thenApply(status -> {
+                    // The person created the account with these settings, so they are the account's real ones.
+                    api.guard().remember(account.username(), account.params(), account.version());
+                    return status;
+                })));
     }
 
     private CompletableFuture<NewAccount> prepare(String username, String displayName, String email, char[] password) {

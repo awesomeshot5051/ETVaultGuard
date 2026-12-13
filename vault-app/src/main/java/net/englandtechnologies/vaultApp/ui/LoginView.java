@@ -146,9 +146,44 @@ final class LoginView {
             }
             setBusy(false);
             Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
+            if (cause instanceof net.englandtechnologies.vaultApp.api.KdfRejectedException rejected) {
+                askAboutWeakerSettings(rejected);
+                return;
+            }
             showMessage(messageFor(cause), true);
             passwordField.requestFocus();
         }));
+    }
+
+    /**
+     * A server asked for weaker password protection. Nothing was derived or sent. A flat refusal when it is under the
+     * program's floor; when it is only weaker than last time, the person may accept it on purpose (the default is not to).
+     */
+    private void askAboutWeakerSettings(net.englandtechnologies.vaultApp.api.KdfRejectedException rejected) {
+        if (rejected.reason() != net.englandtechnologies.vaultApp.api.KdfRejectedException.Reason.WEAKER_THAN_PINNED) {
+            showMessage(KdfMessages.text(rejected), true);
+            passwordField.requestFocus();
+            return;
+        }
+        javafx.scene.control.ButtonType refuse = new javafx.scene.control.ButtonType("Do Not Sign In",
+                javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
+        javafx.scene.control.ButtonType accept = new javafx.scene.control.ButtonType("Accept Weaker Settings",
+                javafx.scene.control.ButtonBar.ButtonData.OTHER);
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.WARNING);
+        alert.initOwner(scene.getWindow());
+        alert.setTitle("Weaker Password Protection");
+        alert.setHeaderText("The server changed how your password is protected");
+        alert.setContentText(KdfMessages.question(rejected));
+        alert.getButtonTypes().setAll(refuse, accept);
+        Alerts.style(alert);
+        boolean accepted = alert.showAndWait().filter(b -> b == accept).isPresent();
+        if (accepted) {
+            loginService.acceptWeakerSettings(rejected);
+            showMessage("The weaker settings were accepted for this account. Sign in again.", false);
+        } else {
+            showMessage(KdfMessages.text(rejected), true);
+        }
+        passwordField.requestFocus();
     }
 
     /**
@@ -173,7 +208,8 @@ final class LoginView {
             case RATE_LIMITED -> "Too many attempts. Try again in " + waitText(api.retryAfterSeconds()) + ".";
             case SERVER_UNAVAILABLE, TRANSPORT -> "The server is unavailable. Check your connection and try again.";
             case TLS -> "The server's security certificate could not be verified.";
-            case INVALID_SESSION, PROTOCOL, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED ->
+            case INVALID_SESSION, PROTOCOL, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED,
+                 VAULT_CONFLICT, VAULT_SLOT_REQUIRED, KDF_REJECTED ->
                     "The server sent an unexpected response.";
         };
     }

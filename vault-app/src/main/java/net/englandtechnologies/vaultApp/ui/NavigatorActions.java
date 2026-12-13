@@ -80,12 +80,12 @@ final class NavigatorActions implements DashboardActions {
         navigator.logout();
     }
 
-    // Not rebuilt yet.
-
     @Override
     public void openVault() {
-        navigator.notAvailable("Vault");
+        navigator.showVault();
     }
+
+    // Not rebuilt yet.
 
     @Override
     public void passwordManager() {

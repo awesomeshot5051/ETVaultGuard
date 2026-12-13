@@ -39,9 +39,13 @@ public final class AppConfig {
     private final boolean updateCheckEnabled;
     private final String updateReleasesUrl;
     private final String updateDownloadUrl;
+    private final Path vaultScratchDir;
+    private final Path vaultFolder;
+    private final net.englandtechnologies.crypto.KdfPolicy kdfPolicy;
 
     private AppConfig(boolean overrideActive, String serverUrl, Duration connectTimeout, Duration requestTimeout,
-                      Path serverCaFile, boolean updateCheckEnabled, String updateReleasesUrl, String updateDownloadUrl) {
+                      Path serverCaFile, boolean updateCheckEnabled, String updateReleasesUrl, String updateDownloadUrl,
+                      Path vaultScratchDir, Path vaultFolder, net.englandtechnologies.crypto.KdfPolicy kdfPolicy) {
         this.overrideActive = overrideActive;
         this.serverUrl = serverUrl;
         this.connectTimeout = connectTimeout;
@@ -50,6 +54,9 @@ public final class AppConfig {
         this.updateCheckEnabled = updateCheckEnabled;
         this.updateReleasesUrl = updateReleasesUrl;
         this.updateDownloadUrl = updateDownloadUrl;
+        this.vaultScratchDir = vaultScratchDir;
+        this.vaultFolder = vaultFolder;
+        this.kdfPolicy = kdfPolicy;
     }
 
     /**
@@ -64,7 +71,8 @@ public final class AppConfig {
         props.setProperty("server.url", serverUrl);
         return new AppConfig(false, requireHttpsUrl(props, "server.url"), requireRange(connectTimeout, "connect timeout"),
                 requireRange(requestTimeout, "request timeout"), serverCaFile,
-                false, "https://updates.invalid/latest", "https://updates.invalid/download");
+                false, "https://updates.invalid/latest", "https://updates.invalid/download", null, null,
+                net.englandtechnologies.crypto.KdfPolicy.PERMISSIVE);
     }
 
     private static Duration requireRange(Duration value, String name) {
@@ -96,6 +104,16 @@ public final class AppConfig {
         }
 
         boolean override = false;
+        // First the file that lives with the program's data, then the one in the working folder, which wins.
+        Path dataFile = net.englandtechnologies.utilities.AppDirectories.configFile();
+        if (Files.isRegularFile(dataFile)) {
+            try (InputStream in = Files.newInputStream(dataFile)) {
+                props.load(in);
+                override = true;
+                SafeLogger.safeLog("config.properties from the application data folder loaded, override mode active.",
+                        EventIds.CONFIG_OVERRIDE_ACTIVE, EventLevel.INFORMATION);
+            }
+        }
         if (Files.isRegularFile(OVERRIDE_FILE)) {
             try (InputStream in = Files.newInputStream(OVERRIDE_FILE)) {
                 props.load(in);
@@ -117,7 +135,10 @@ public final class AppConfig {
                     optionalCaFile(props, "server.ca-file"),
                     Boolean.parseBoolean(props.getProperty("update.check-enabled", "true").trim()),
                     requireHttpsUrl(props, "update.releases-url"),
-                    requireHttpsUrl(props, "update.download-url")
+                    requireHttpsUrl(props, "update.download-url"),
+                    optionalDirectory(props, "vault.scratch-dir"),
+                    optionalDirectory(props, "vault.folder"),
+                    kdfPolicy(props)
             );
             SafeLogger.safeLog("Configuration validated.", EventIds.CONFIG_LOADED, EventLevel.INFORMATION);
             return config;
@@ -156,6 +177,51 @@ public final class AppConfig {
             throw new IllegalArgumentException(key + " must point to a readable certificate file.");
         }
         return path;
+    }
+
+    /**
+     * An optional folder. It need not exist yet (the vault folder is created on first use), but it must be a
+     * usable path and must not be an existing file.
+     */
+    private static Path optionalDirectory(Properties props, String key) {
+        String value = props.getProperty(key);
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        Path path;
+        try {
+            path = Paths.get(value.trim()).toAbsolutePath().normalize();
+        } catch (java.nio.file.InvalidPathException e) {
+            throw new IllegalArgumentException(key + " is not a valid path.");
+        }
+        if (Files.exists(path) && !Files.isDirectory(path)) {
+            throw new IllegalArgumentException(key + " must be a folder.");
+        }
+        return path;
+    }
+
+    /**
+     * The least password protection the program accepts from a server. The defaults match a production server (3 passes,
+     * 64 MiB). A development server with cheaper settings needs both lowered here.
+     */
+    private static net.englandtechnologies.crypto.KdfPolicy kdfPolicy(Properties props) {
+        int iterations = requireInt(props, "security.kdf.min-iterations", "3");
+        int memory = requireInt(props, "security.kdf.min-memory-kib", "65536");
+        try {
+            return new net.englandtechnologies.crypto.KdfPolicy(iterations, memory,
+                    net.englandtechnologies.crypto.KdfPolicy.PRODUCTION.knownVersions());
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("security.kdf.min-iterations must be 1 to 20 and security.kdf.min-memory-kib 8192 to 524288.");
+        }
+    }
+
+    private static int requireInt(Properties props, String key, String fallback) {
+        String value = props.getProperty(key, fallback).trim();
+        try {
+            return Integer.parseInt(value);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(key + " must be a whole number.");
+        }
     }
 
     private static Duration requireSeconds(Properties props, String key) {
@@ -230,5 +296,27 @@ public final class AppConfig {
      */
     public String updateDownloadUrl() {
         return updateDownloadUrl;
+    }
+
+    /**
+     * @return where verified-but-not-yet-placed plaintext is held while a vault file is decrypted, or null for
+     * the system temp folder. This is plaintext, so it should be on the primary drive and not on a data drive.
+     */
+    public Path vaultScratchDir() {
+        return vaultScratchDir;
+    }
+
+    /**
+     * @return the base folder for vault files, or null for the default (a folder in the user's home)
+     */
+    public Path vaultFolder() {
+        return vaultFolder;
+    }
+
+    /**
+     * @return the floor for the password-protection settings a server may ask for
+     */
+    public net.englandtechnologies.crypto.KdfPolicy kdfPolicy() {
+        return kdfPolicy;
     }
 }

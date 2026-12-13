@@ -42,6 +42,9 @@ public record PasswordPolicy(int minLength, int maxLength, boolean requireUpperc
         if (text.equalsIgnoreCase(username.trim())) {
             return "The password must not be the same as the username.";
         }
+        if (CommonPasswords.isTooCommon(text)) {
+            return "This password is too common or too predictable. Pick something longer, or a few unrelated words.";
+        }
         if (requireUppercase && text.chars().noneMatch(Character::isUpperCase)) {
             return "The password must contain an uppercase letter (A-Z).";
         }

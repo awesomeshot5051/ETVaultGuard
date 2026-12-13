@@ -36,12 +36,14 @@ class UpdateDownloaderTest {
 
     private StubServer stub;
     private UpdateDownloader downloader;
+    private Path downloads;
 
     @BeforeEach
     void start() throws Exception {
         stub = new StubServer();
         HttpClient http = HttpClient.newBuilder().sslContext(TlsTrust.sslContextTrusting(stub.certificate())).build();
-        downloader = new UpdateDownloader(http, stub.url() + "/download");
+        downloads = java.nio.file.Files.createTempDirectory("etvg-updates-test");
+        downloader = new UpdateDownloader(http, stub.url() + "/download", downloads);
         stub.on("GET", "/download?type=exe", Reply.json(200, TOKEN));
         stub.on("GET", "/download?type=exe&token=" + TOKEN,
                 Reply.with(200, new String(INSTALLER, java.nio.charset.StandardCharsets.ISO_8859_1), Map.of("Content-Type", "application/octet-stream")));
@@ -158,7 +160,7 @@ class UpdateDownloaderTest {
     void theVersionIsCleanedBeforeItBecomesPartOfAFileName() throws Exception {
         Path file = downloader.download(UpdateTarget.WINDOWS, "../../evil", null, p -> {}, () -> false);
         assertFalse(file.getFileName().toString().contains(".."));
-        assertEquals(Path.of(System.getProperty("java.io.tmpdir")).toRealPath(), file.getParent().toRealPath());
+        assertEquals(downloads.toRealPath(), file.getParent().toRealPath(), "a hostile version cannot place the file elsewhere");
         Files.deleteIfExists(file);
     }
 }

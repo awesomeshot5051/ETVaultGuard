@@ -92,12 +92,37 @@ public final class ApiModels {
      * @param newSalt            fresh random salt
      * @param params             the server's current defaults, used for the new key
      * @param newAuthKeyText     key derived from the new password with the new salt
+     * @param expectedRevision   the revision of the vault key slots that were read, or null without a vault
+     * @param vaultSlot          the new PASSWORD key slot for the new password, or null without a vault
      */
     public record PasswordChange(String currentAuthKeyText, byte[] newSalt, KdfParameters params, int version,
-                                 String newAuthKeyText) {
+                                 String newAuthKeyText, Integer expectedRevision,
+                                 net.englandtechnologies.crypto.vault.KeySlot vaultSlot) {
+        /**
+         * A change for an account without a vault: no key slot travels with it.
+         */
+        public PasswordChange(String currentAuthKeyText, byte[] newSalt, KdfParameters params, int version,
+                              String newAuthKeyText) {
+            this(currentAuthKeyText, newSalt, params, version, newAuthKeyText, null, null);
+        }
+
         @Override
         public String toString() {
             return "PasswordChange[keys=redacted]";
+        }
+    }
+
+    /**
+     * The account's vault key slots as the server holds them.
+     *
+     * @param revision      number of changes to the slots, 0 when the account has no vault
+     * @param slots         the slots (empty when there is no vault)
+     * @param syncAvailable always false in this version (reserved for a later paid feature)
+     */
+    public record VaultSlots(int revision, java.util.List<net.englandtechnologies.crypto.vault.KeySlot> slots,
+                             boolean syncAvailable) {
+        public VaultSlots {
+            slots = java.util.List.copyOf(slots);
         }
     }
 

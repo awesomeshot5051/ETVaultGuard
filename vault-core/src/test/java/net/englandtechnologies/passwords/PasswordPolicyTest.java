@@ -50,9 +50,9 @@ class PasswordPolicyTest {
     @Test
     void minimumEntropyIsEnforced() {
         PasswordPolicy p = new PasswordPolicy(12, 128, false, false, false, 100, 90);
-        // 12 lower case letters is about 56 bits.
-        assertTrue(p.check("x", "abcdefghijkl".toCharArray(), null).contains("too weak"));
-        assertNull(p.check("x", "Abcdefghijkl123!@#xyz".toCharArray(), null));
+        // 12 lower case letters is about 56 bits (these are random letters, not a run or a known password).
+        assertTrue(p.check("x", "kjtmwqzvhdpr".toCharArray(), null).contains("too weak"));
+        assertNull(p.check("x", "T7#kQ9!mZp2$xW5nLv8".toCharArray(), null));
     }
 
     @Test

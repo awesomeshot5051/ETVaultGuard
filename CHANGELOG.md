@@ -6,6 +6,79 @@ All notable changes to ETVaultGuard, newest first. A version's section is used a
 A release is a *mandatory* update when "Update Required" is in its title or in a heading of its notes. Text under a
 heading containing `!IMPORTANT!` is shown to users in the update window.
 
+## [12.0] - 2026-12-13
+
+Works with ETVaultGuard API server 3.1.0 or later (run its `migrate` first, schema version 9).
+
+### !IMPORTANT! Read this before you use the vault
+- **There is no way to recover a forgotten password.** The vault key is protected by your password and nobody else has it,
+  not even the server. If you forget the password, the files in your vault cannot be opened. A recovery key is planned.
+- **The files live on this computer only.** The server stores nothing but the wrapped key. If the disk is lost, so are the
+  files, so keep your own backups.
+- **The program now refuses weak password-protection settings from a server.** It will not sign in, set up the vault, or change a
+  password if the server asks for fewer than 3 passes or less than 64 MiB of memory, or for settings weaker than this computer
+  last saw for your account. This stops a hijacked server from tricking the program into protecting your password cheaply. If you
+  run a development server with cheap settings, lower the two limits in `config.properties` (see `default-config.properties`).
+
+### Added
+- Editing in another program can no longer overwrite a newer version. If the file was changed in the vault while the other program had it open, what the program saved is stored beside it as "name (edited copy)" and the vault's version is left alone.
+- Moving files from the old 12.0 vault folder can no longer leave a half-copied file behind if the computer stops in the middle.
+- **The Vault, as a file explorer.** Encrypt files and whole folders (a folder stays a folder, with its contents inside), browse,
+  make new folders, rename, move (drag, or cut and paste), copy, search by name, and delete to a **Trash** from which you can
+  restore. Each file is encrypted on this computer with its own random key; the file keys are wrapped under a vault key, and the
+  vault key is wrapped under a key made from your password (Argon2id). **File contents, names and keys never reach the server.**
+  On disk every file is a container with a random name and the whole folder tree, with every name, is in one encrypted index, so
+  someone with your disk cannot see how your files are arranged or what they are called. See `docs/CRYPTO.md`.
+- **Encrypt.** It opens your system's folder dialog first, then a list where you tick any mix of files and folders. You can also
+  drag files and folders from your file manager onto the vault window, or onto a folder in it. It does not start in your home
+  folder, which on Linux contains folders that programs are not allowed to read.
+- **Decrypt.** Select any number of files and folders and decrypt them together to a folder you choose. Folders come back with
+  their structure. If files with the same names are already there, you are asked: **Keep Both** (the new ones get a number) or
+  **Overwrite**. A file only appears if it fully verified, so a damaged one never shows up half-decrypted.
+- **A progress bar that counts files.** "Encrypting 12 of 340 files (1.2 GB of 4.5 GB)", with Cancel. A cancel keeps what was done.
+- **Set up, unlock, lock.** The first time, you set the vault up with your password. After that it opens with your password, and
+  locks (the key is wiped from memory) when you press Lock, close the window, sign out, switch user, or leave it alone for five
+  minutes. Repeated wrong passwords are slowed down.
+- **Changing your password keeps the vault.** The new password gets a new key slot holding the same vault key, sent in the same
+  request as the new password, so the two cannot get out of step and no file has to be re-encrypted.
+- **Works without the server.** A copy of your key slots is kept on this computer, so the vault still opens when the server cannot
+  be reached.
+- **Built-in text editor.** Double-click a text file to edit it. It is read into memory and saved back encrypted, so no decrypted
+  copy ever touches the disk. Line endings and a byte order mark are kept as they were. **Picture viewer**, also from memory.
+- **Open in your own program, and the changes come back.** Open a file in Word, a code editor, an image editor. A temporary
+  decrypted copy is made, and whenever that program saves, the change is encrypted back into the vault by itself. Press Done when
+  you finish: that saves anything pending and removes the copy. If the vault locks, or the program closes, every open file is
+  saved first. If a save cannot be made the copy is kept, and the next time you unlock you are offered to save it, so an edit is
+  never silently lost.
+- **New file** from a template (text, Markdown, HTML, XML, JSON, Java, Python, CSS, JavaScript).
+- **Hidden data (steganography).** Hide a message in a text or a picture, or hide a whole file in a picture, and take it out
+  again. This hides, it does not protect: once a file leaves the vault, anyone who knows to look can read the hidden part.
+- **Delete the originals** after encrypting, offered with an honest warning: files are overwritten once and deleted, which is not
+  reliable on SSDs and modern file systems. It will never delete the vault, even if you choose the folder that contains it.
+- **One data folder.** Logs, each account's vault and key copy, downloaded updates and the temporary editing copies all live in
+  `<home>/EnglandTechnologies/ETVaultGuard` (`C:\Users\you\...` on Windows). To use another folder start the program with
+  `-Detvg.dataDir=/some/folder` or set `ETVG_DATA_DIR`. A `config.properties` in that folder is read too. `vault.folder` and
+  `vault.scratch-dir` (where decrypted copies are held, so you can keep plaintext on your primary drive) are described in
+  `default-config.properties`.
+- **Common passwords are refused.** On top of the length rule, the program now refuses well-known passwords and obvious patterns
+  (a common word with a few digits, a repeated unit, a run of keyboard keys). This is a check in the program, not something the
+  server can enforce; see `docs/THREAT_MODEL.md`.
+- **Saved password-protection settings (pins).** After a successful sign-in the program remembers how strongly your password was
+  protected. If a server later asks for weaker settings, nothing is derived or sent, and you are asked whether you really want to
+  accept them (the answer is No unless an administrator changed them on purpose).
+- **Stale vault data is noticed.** If the server returns older key data than this computer has already seen, the vault is not
+  opened and you are told why, with a way to forget the saved copy if the server was really restored from a backup.
+- Tentackle (`tentackle-core`, `tentackle-keyring` 25.21.0.0) is added as a dependency for a later opt-in device secret. Nothing
+  uses it yet.
+
+### Changed
+- The vault window is more compact: the toolbar wraps, and Rename, Delete, Cut, Copy and Paste only appear when there is something
+  selected, or something to paste. The folder tree uses the dark theme.
+- If the vault's folder index is damaged, the previous copy is used, and if both are unreadable you are asked whether to rebuild it
+  from the files; the damaged files are kept, not deleted.
+- The vault can be open in only one window or program at a time. It is not available while using Switch User, and not before a
+  required password change is done.
+
 ## [11.1] - 2026-12-12
 
 ### Fixed

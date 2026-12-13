@@ -40,12 +40,17 @@ public final class LoginService {
         CompletableFuture<ApiModels.LoginStep> result;
         try {
             result = api.prelogin(username)
-                    .thenApplyAsync(pre -> derive(password, pre), cryptoExecutor)
-                    .thenCompose(derived -> {
-                        try (derived) {
-                            return api.login(username, derived.authKeyText());
-                        }
-                    })
+                    .thenCompose(pre -> CompletableFuture.supplyAsync(() -> derive(password, pre), cryptoExecutor)
+                            .thenCompose(derived -> {
+                                try (derived) {
+                                    return api.login(username, derived.authKeyText());
+                                }
+                            })
+                            // The server accepted the key, so these were the account's real settings: remember them.
+                            .thenApply(answer -> {
+                                api.guard().remember(username, pre.params(), pre.version());
+                                return answer;
+                            }))
                     .thenApply(answer -> switch (answer) {
                         case ApiModels.LoginResult done -> new ApiModels.SignedIn(Session.from(done));
                         case ApiModels.MfaChallenge challenge -> new ApiModels.SecondFactorNeeded(challenge);
@@ -59,6 +64,16 @@ public final class LoginService {
     /**
      * Finishes a sign-in with an authenticator-app code ({@code totp}) or a recovery code ({@code recovery}).
      */
+    /**
+     * The person's decision to accept weaker password-protection settings than this computer last saw. Nothing is
+     * signed in by this: they sign in again.
+     */
+    public void acceptWeakerSettings(KdfRejectedException rejected) {
+        if (rejected.reason() == KdfRejectedException.Reason.WEAKER_THAN_PINNED && rejected.username() != null) {
+            api.guard().acceptWeaker(rejected.username(), rejected.offered(), rejected.offeredVersion());
+        }
+    }
+
     public CompletableFuture<Session> verifySecondFactor(ApiModels.MfaChallenge challenge, String method, String code) {
         return api.verifySecondFactor(challenge.token(), method, code).thenApply(Session::from);
     }

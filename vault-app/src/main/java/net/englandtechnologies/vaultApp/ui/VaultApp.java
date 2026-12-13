@@ -9,11 +9,18 @@ import net.englandtechnologies.vaultApp.Launcher;
 import net.englandtechnologies.vaultApp.api.AccountService;
 import net.englandtechnologies.vaultApp.api.AdminApi;
 import net.englandtechnologies.vaultApp.api.ApiClient;
+import net.englandtechnologies.vaultApp.api.KdfGuard;
+import net.englandtechnologies.vaultApp.api.KdfPins;
 import net.englandtechnologies.vaultApp.api.LoginService;
 import net.englandtechnologies.vaultApp.api.PasswordService;
 import net.englandtechnologies.vaultApp.api.SecurityService;
 import net.englandtechnologies.vaultApp.api.SessionManager;
 import net.englandtechnologies.vaultApp.api.SwitchUserService;
+import net.englandtechnologies.vaultApp.api.VaultApi;
+import net.englandtechnologies.vaultApp.vault.DataMigration;
+import net.englandtechnologies.vaultApp.vault.UnlockThrottle;
+import net.englandtechnologies.vaultApp.vault.VaultCache;
+import net.englandtechnologies.vaultApp.vault.VaultService;
 import net.englandtechnologies.vaultApp.ui.update.UpdateDialogs;
 import net.englandtechnologies.vaultApp.update.AppVersion;
 import net.englandtechnologies.vaultApp.update.UpdateChecker;
@@ -36,11 +43,17 @@ public final class VaultApp extends Application {
     private ExecutorService cryptoExecutor;
     private ScheduledExecutorService scheduler;
     private SessionManager sessions;
+    private VaultService vaultService;
 
     @Override
     public void start(Stage stage) {
         try {
-            ApiClient api = new ApiClient(Launcher.getConfig());
+            DataMigration.run(net.englandtechnologies.utilities.AppDirectories.root(),
+                    java.nio.file.Path.of(System.getProperty("user.home"), "ETVaultGuard Vault"));
+            net.englandtechnologies.vaultApp.config.AppConfig config = Launcher.getConfig();
+            KdfGuard guard = new KdfGuard(config.kdfPolicy(),
+                    new KdfPins(net.englandtechnologies.utilities.AppDirectories.root().resolve("kdf-pins.json")), config.serverUrl());
+            ApiClient api = new ApiClient(config, guard);
             cryptoExecutor = Executors.newFixedThreadPool(1, daemon("etvg-crypto"));
             scheduler = Executors.newSingleThreadScheduledExecutor(daemon("etvg-session"));
 
@@ -48,15 +61,18 @@ public final class VaultApp extends Application {
             sessions = new SessionManager(api, scheduler,
                     reason -> Platform.runLater(() -> navigator[0].onSessionEnded(reason)));
             AdminApi admin = new AdminApi(api);
+            VaultApi vaultApi = new VaultApi(api);
+            vaultService = new VaultService(api, vaultApi, new VaultCache(VaultCache.defaultRoot()), cryptoExecutor,
+                    Launcher.getConfig().vaultFolder(), Launcher.getConfig().vaultScratchDir(), new UnlockThrottle());
             AppServices services = new AppServices(api, new LoginService(api, cryptoExecutor),
-                    new AccountService(api, cryptoExecutor), new PasswordService(api, cryptoExecutor), admin,
+                    new AccountService(api, cryptoExecutor), new PasswordService(api, vaultApi, cryptoExecutor, vaultService::refreshCache), admin,
                     new SwitchUserService(api, admin, cryptoExecutor), sessions,
                     new SecurityService(api, cryptoExecutor), url -> {
                         // Only secure addresses are ever handed to the browser.
                         if (url.startsWith("https://")) {
                             getHostServices().showDocument(url);
                         }
-                    });
+                    }, vaultService);
             navigator[0] = new Navigator(stage, services);
 
             stage.setTitle("ETVaultGuard");
@@ -90,6 +106,10 @@ public final class VaultApp extends Application {
 
     @Override
     public void stop() {
+        // The vault key is wiped first: nothing about the exit may keep it in memory.
+        if (vaultService != null) {
+            vaultService.lock();
+        }
         // Best effort: tell the server the session is over before the program exits.
         try {
             if (sessions != null) {

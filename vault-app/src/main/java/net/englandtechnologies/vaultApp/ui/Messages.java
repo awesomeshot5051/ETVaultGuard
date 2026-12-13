@@ -37,6 +37,9 @@ public final class Messages {
             case RATE_LIMITED -> "Too many requests. Try again in " + api.retryAfterSeconds() + " seconds.";
             case SERVER_UNAVAILABLE, TRANSPORT -> "The server is unavailable. Check your connection and try again.";
             case TLS -> "The server's security certificate could not be verified.";
+            case KDF_REJECTED -> api instanceof net.englandtechnologies.vaultApp.api.KdfRejectedException k
+                    ? KdfMessages.text(k) : "The server asked for password protection that is not safe.";
+            case VAULT_CONFLICT, VAULT_SLOT_REQUIRED -> "The vault was changed on another computer while you were doing this. Close and reopen the vault, then try again.";
             case INVALID_CREDENTIALS -> "The password or code was not accepted.";
             case PROTOCOL -> "The server sent an unexpected response.";
         };

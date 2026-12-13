@@ -27,6 +27,7 @@ import net.englandtechnologies.vaultApp.ui.admin.UserAccessLauncher;
 import net.englandtechnologies.vaultApp.ui.admin.UserListWindow;
 import net.englandtechnologies.vaultApp.ui.dashboard.DashboardFactory;
 import net.englandtechnologies.vaultApp.ui.dashboard.DashboardScreen;
+import net.englandtechnologies.vaultApp.ui.vault.VaultWindow;
 
 /**
  * Decides what is on screen. It owns the stage, switches between login and dashboard, and opens
@@ -37,6 +38,7 @@ public final class Navigator {
     private final Stage stage;
     private final AppServices services;
     private volatile PasswordPolicy policy = PasswordPolicy.defaults();
+    private Stage vaultWindow;
 
     public Navigator(Stage stage, AppServices services) {
         this.stage = stage;
@@ -54,6 +56,8 @@ public final class Navigator {
      * @param username a username to put in the field (after registering), or null
      */
     public void showLogin(String notice, boolean isError, String username) {
+        // Whatever ended the session (sign out, idle, expiry, revoked), the vault key must not outlive it.
+        services.vault().lock();
         closeOtherWindows();
         LoginView view = new LoginView(services.login(), services.browser(), this::onLoggedIn, notice, isError);
         if (username != null) {
@@ -283,6 +287,8 @@ public final class Navigator {
         Session session = sessions().current();
         if (session != null) {
             new SwitchUserDialog(stage, session, services.admin(), services.switchUser(), switched -> {
+                services.vault().lock();
+                closeOtherWindows();
                 sessions().startSwitched(switched);
                 refreshPolicy();
                 showDashboard();
@@ -300,6 +306,39 @@ public final class Navigator {
 
     void showFileManager() {
         ManageFiles.launchFolderScanner(stage);
+    }
+
+    /**
+     * Opens the vault window. It is not offered to a switched-user session (the server refuses the key slots there
+     * too), to an account that may not manage files, or before a forced password change is done.
+     */
+    void showVault() {
+        Session session = sessions().current();
+        if (session == null) {
+            return;
+        }
+        if (sessions().isSwitched()) {
+            Alerts.info(stage, "Vault", "The vault is not available while you are using Switch User. "
+                    + "A vault belongs to its owner and opens only with their password.");
+            return;
+        }
+        if (!session.allowedActions().contains("files.manage")) {
+            Alerts.info(stage, "Vault", "You are not allowed to use the vault.");
+            return;
+        }
+        if (session.user().mustChangePassword()) {
+            Alerts.info(stage, "Vault", "Change your password first. The vault key is protected by your password, "
+                    + "so it must be one only you know.");
+            return;
+        }
+        if (vaultWindow != null && vaultWindow.isShowing()) {
+            vaultWindow.toFront();
+            return;
+        }
+        VaultWindow window = new VaultWindow(stage, session, services.vault(), new net.englandtechnologies.vaultApp.vault.SystemFileOpener(),
+                sessions()::touch);
+        window.show();
+        vaultWindow = window.stage();
     }
 
     void showDatabaseRemoved() {

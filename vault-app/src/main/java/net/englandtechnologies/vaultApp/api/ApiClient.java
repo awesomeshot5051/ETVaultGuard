@@ -55,12 +55,22 @@ public final class ApiClient {
     private final URI baseUri;
     private final Duration requestTimeout;
     private final ObjectMapper mapper = JsonMapper.builder().build();
+    private final KdfGuard guard;
 
     /**
      * @param config validated application configuration
      * @throws IllegalStateException if a custom certificate file cannot be loaded
      */
     public ApiClient(AppConfig config) {
+        this(config, KdfGuard.permissive());
+    }
+
+    /**
+     * @param guard decides whether the password-protection settings a server returns may be used. Every prelogin and
+     *              kdf-defaults answer goes through it before any caller derives a key from it.
+     */
+    public ApiClient(AppConfig config, KdfGuard guard) {
+        this.guard = guard;
         this.baseUri = URI.create(config.serverUrl());
         if (!"https".equalsIgnoreCase(baseUri.getScheme())) {
             throw new IllegalArgumentException("The server URL must be https.");
@@ -83,7 +93,19 @@ public final class ApiClient {
      */
     public CompletableFuture<Prelogin> prelogin(String username) {
         return post("/v1/auth/prelogin", null, mapper.createObjectNode().put("username", username).toString())
-                .thenApply(this::parsePrelogin);
+                .thenApply(this::parsePrelogin)
+                .thenApply(pre -> {
+                    // Before anything is derived from the answer: a downgrade is stopped while nothing has been sent.
+                    guard.checkPrelogin(username, pre);
+                    return pre;
+                });
+    }
+
+    /**
+     * @return the guard that checks the password-protection settings servers return
+     */
+    public KdfGuard guard() {
+        return guard;
     }
 
     /**
@@ -199,7 +221,10 @@ public final class ApiClient {
      * The Argon2 parameters the server requires for a new account.
      */
     public CompletableFuture<KdfDefaults> kdfDefaults() {
-        return get("/v1/kdf/defaults").thenApply(this::parseKdfDefaults);
+        return get("/v1/kdf/defaults").thenApply(this::parseKdfDefaults).thenApply(defaults -> {
+            guard.checkNewAccount(defaults);
+            return defaults;
+        });
     }
 
     /**
@@ -217,16 +242,20 @@ public final class ApiClient {
      * Changes the signed-in user's own password.
      */
     public CompletableFuture<Void> changePassword(String token, ApiModels.PasswordChange change) {
-        String body = mapper.createObjectNode()
+        ObjectNode body = mapper.createObjectNode()
                 .put("currentAuthKey", change.currentAuthKeyText())
                 .put("salt", Base64.getUrlEncoder().withoutPadding().encodeToString(change.newSalt()))
                 .put("iterations", change.params().iterations())
                 .put("memoryKiB", change.params().memoryKiB())
                 .put("parallelism", change.params().parallelism())
                 .put("version", change.version())
-                .put("newAuthKey", change.newAuthKeyText())
-                .toString();
-        return post("/v1/auth/change-password", token, body).thenApply(node -> null);
+                .put("newAuthKey", change.newAuthKeyText());
+        if (change.vaultSlot() != null) {
+            // The new key slot travels with the new password key, so the server stores both or neither.
+            body.put("expectedRevision", change.expectedRevision());
+            body.set("vaultSlot", VaultApi.slotToJson(mapper, change.vaultSlot()));
+        }
+        return post("/v1/auth/change-password", token, body.toString()).thenApply(node -> null);
     }
 
     private ObjectNode accountBody(NewAccount account) {
@@ -359,6 +388,12 @@ public final class ApiClient {
         String code = node.path("error").asString("");
         if (status == 401 && "invalid_credentials".equals(code)) {
             return new ApiException(ApiException.Kind.INVALID_CREDENTIALS, "Invalid credentials.");
+        }
+        if (status == 409 && "vault_conflict".equals(code)) {
+            return new ApiException(ApiException.Kind.VAULT_CONFLICT, "The vault key slots changed on the server.");
+        }
+        if (status == 400 && "vault_slot_required".equals(code)) {
+            return new ApiException(ApiException.Kind.VAULT_SLOT_REQUIRED, "The vault key slot is required.");
         }
         if (status == 403 && "registration_closed".equals(code)) {
             return new ApiException(ApiException.Kind.REGISTRATION_CLOSED, "Registration is closed.");

@@ -37,10 +37,22 @@ public final class UpdateDownloader {
 
     private final HttpClient http;
     private final String serviceUrl;
+    private final Path downloadFolder;
 
+    /**
+     * Downloads into the program's own {@code updates} folder (see {@code AppDirectories}).
+     */
     public UpdateDownloader(HttpClient http, String serviceUrl) {
+        this(http, serviceUrl, net.englandtechnologies.utilities.AppDirectories.updates());
+    }
+
+    /**
+     * @param downloadFolder where installers are written (created if missing)
+     */
+    public UpdateDownloader(HttpClient http, String serviceUrl, Path downloadFolder) {
         this.http = http;
         this.serviceUrl = serviceUrl;
+        this.downloadFolder = downloadFolder;
     }
 
     /**
@@ -62,7 +74,8 @@ public final class UpdateDownloader {
         if (safeVersion.isEmpty()) {
             safeVersion = "unknown";
         }
-        Path file = Files.createTempFile("ETVaultGuardSetup-" + safeVersion + "-", target.extension());
+        Files.createDirectories(downloadFolder);
+        Path file = Files.createTempFile(downloadFolder, "ETVaultGuardSetup-" + safeVersion + "-", target.extension());
         boolean ok = false;
         try {
             HttpResponse<InputStream> response = http.send(HttpRequest.newBuilder(fileUri).GET().build(),

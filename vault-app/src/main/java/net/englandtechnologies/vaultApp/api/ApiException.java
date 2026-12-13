@@ -4,7 +4,7 @@ package net.englandtechnologies.vaultApp.api;
  * A failed API call, classified so the UI can pick a message without parsing text.
  * The message never contains secrets and is safe to log.
  */
-public final class ApiException extends RuntimeException {
+public class ApiException extends RuntimeException {
 
     private static final long serialVersionUID = 1L;
 
@@ -12,6 +12,8 @@ public final class ApiException extends RuntimeException {
      * What went wrong.
      */
     public enum Kind {
+        /** The server asked for password-protection settings the client will not accept (see {@link KdfRejectedException}). */
+        KDF_REJECTED,
         /** 401 invalid_credentials: unknown user, wrong password, disabled or locked (deliberately the same). */
         INVALID_CREDENTIALS,
         /** 401 invalid_session: the token is missing, wrong, expired or revoked. */
@@ -30,6 +32,10 @@ public final class ApiException extends RuntimeException {
         TEMPLATE_EXISTS,
         /** 409 permission_exists: a permission with that name exists. */
         PERMISSION_EXISTS,
+        /** 409 vault_conflict: the vault key slots changed on the server since they were read (another computer, or a stale copy). */
+        VAULT_CONFLICT,
+        /** 400 vault_slot_required: the account has a vault and the request did not carry the new key slot. */
+        VAULT_SLOT_REQUIRED,
         /** 429: too many requests. See {@link #retryAfterSeconds()}. */
         RATE_LIMITED,
         /** 5xx: the server or its database is unavailable. */

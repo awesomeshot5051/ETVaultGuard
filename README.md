@@ -23,13 +23,23 @@ or data. Install version 11.0 or later.
   kind of account or per user, named permission sets, new permissions), password policy, switch user, deletion
   requests, log viewer, folder scanner.
 - **Updates:** the program checks for a newer release at start and can require an update.
-- **Not yet:** the vault, the password manager and settings (the dashboard buttons say so).
+- **The vault:** an encrypted file explorer on this computer. Encrypt files and whole folders (they stay folders), browse,
+  rename, move, copy, search, and keep a trash. Edit text in the built-in editor, view pictures, or open a file in your own program
+  and have your changes saved back automatically. Each file gets its own random key, wrapped under a vault key that your
+  password protects (Argon2id). On disk everything has a random name and the folder tree is itself encrypted. The files never leave
+  your computer and the server cannot read anything; it keeps only the wrapped vault key. There is no password recovery yet.
+  See [docs/CRYPTO.md](docs/CRYPTO.md).
+- **Security model:** [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) says plainly what is protected, against whom, and what is not. The
+  program refuses weak password-protection settings from a server and remembers what each account last used.
+- **One data folder:** logs, vaults, updates and temporary files are all in `<home>/EnglandTechnologies/ETVaultGuard`.
+- **Not yet:** the password manager and settings (the dashboard buttons say so), a recovery key, backups to a location you
+  choose, and optional server-side sync.
 
 ## How it is put together
 
 | Part | What it is |
 |---|---|
-| `vault-core` | Code with no screens: key derivation, password policy, password generator, logging. |
+| `vault-core` | Code with no screens: key derivation, the vault's cryptography (key slots, file encryption), password policy, password generator, logging. |
 | `vault-app` | The JavaFX program: screens, the API client, update checking, packaging. |
 | [ETVaultGuard API](https://github.com/awesomeshot5051/apiserver) (separate repository) | The Spring Boot API server and its MariaDB database. |
 
