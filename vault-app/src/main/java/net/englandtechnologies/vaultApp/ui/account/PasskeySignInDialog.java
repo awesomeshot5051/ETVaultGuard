@@ -58,6 +58,10 @@ public final class PasskeySignInDialog {
         Label text = new Label("Starting...");
         text.setWrapText(true);
         text.setMaxWidth(400);
+        Label code = new Label();
+        code.getStyleClass().add("login-title");
+        code.setVisible(false);
+        code.setManaged(false);
         TextField link = new TextField();
         link.setEditable(false);
         link.setMaxWidth(400);
@@ -84,7 +88,14 @@ public final class PasskeySignInDialog {
                 return;
             }
             open(start);
-            text.setText("Finish in your web browser: press Continue there and choose your passkey.\n\n"
+            if (!start.displayCode().isEmpty()) {
+                code.setText(start.displayCode());
+                code.setVisible(true);
+                code.setManaged(true);
+            }
+            text.setText("Finish in your web browser. "
+                    + (start.displayCode().isEmpty() ? "" : "Type the code below when the page asks for it, then choose your passkey. ")
+                    + "Do this only if you started this sign-in. Never read this code out or type it for anyone else.\n\n"
                     + "If no browser opened, copy this link into one:");
             link.setText(start.ceremony().url());
             link.setVisible(true);
@@ -110,11 +121,11 @@ public final class PasskeySignInDialog {
 
         HBox buttons = new HBox(10, again, cancel);
         buttons.setAlignment(Pos.CENTER);
-        VBox layout = new VBox(12, title, text, link, buttons);
+        VBox layout = new VBox(12, title, text, code, link, buttons);
         layout.setAlignment(Pos.CENTER);
         layout.setPadding(new Insets(24));
         layout.getStyleClass().add("form-container");
-        Scene scene = new Scene(layout, 480, 340);
+        Scene scene = new Scene(layout, 480, 400);
         Styles.apply(scene, "Styles.css", "app.css");
         dialog.setScene(scene);
         dialog.showAndWait();

@@ -312,8 +312,17 @@ public final class ApiModels {
     /**
      * A passkey-only sign-in that was started by the app. The poll token stays in the app; the browser, which
      * only knows the address in {@code ceremony}, cannot collect the session.
+     *
+     * @param userCode eight characters the app shows and the person must type in the browser to approve the sign-in, or null if the
+     *                 server did not send one (an older server that does not ask for it)
      */
-    public record PasswordlessStart(Ceremony ceremony, String pollToken) {
+    public record PasswordlessStart(Ceremony ceremony, String pollToken, String userCode) {
+
+        /** The code as it is shown, in two groups of four: {@code ABCD-EFGH}. Empty when there is none. */
+        public String displayCode() {
+            return userCode == null ? "" : userCode.substring(0, 4) + "-" + userCode.substring(4);
+        }
+
         @Override
         public String toString() {
             return "PasswordlessStart[redacted]";

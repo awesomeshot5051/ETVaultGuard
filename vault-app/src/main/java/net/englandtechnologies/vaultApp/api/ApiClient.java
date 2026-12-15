@@ -291,13 +291,25 @@ public final class ApiClient {
      */
     public CompletableFuture<ApiModels.PasswordlessStart> startPasswordless() {
         return post("/v1/auth/passkey/start", null, null).thenApply(node ->
-                new ApiModels.PasswordlessStart(parseCeremony(node), requiredPollToken(node)));
+                new ApiModels.PasswordlessStart(parseCeremony(node), requiredPollToken(node), optionalUserCode(node)));
     }
 
     public CompletableFuture<java.util.Optional<LoginResult>> pollPasswordless(ApiModels.PasswordlessStart start) {
         String body = mapper.createObjectNode().put("ceremonyId", start.ceremony().id()).put("pollToken", start.pollToken()).toString();
         return exec("POST", "/v1/auth/passkey/poll", null, body, true).thenApply(reply ->
                 reply.node().has("token") ? java.util.Optional.of(loginResult(reply)) : java.util.Optional.<LoginResult>empty());
+    }
+
+    /** The approval code, which must be eight characters of the unambiguous alphabet; absent only for an older server. */
+    private static String optionalUserCode(JsonNode node) {
+        JsonNode value = node.path("userCode");
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        if (!value.isString() || !value.asString().matches("[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}")) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable passkey response: the approval code has the wrong shape.");
+        }
+        return value.asString();
     }
 
     private static String requiredPollToken(JsonNode node) {
