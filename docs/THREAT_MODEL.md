@@ -15,7 +15,9 @@ confidentiality**: it stores accounts, hashes, permissions and the wrapped vault
 | Attacker | What they can do | What stops them |
 |---|---|---|
 | Someone on the network | Read or change traffic | HTTPS with certificate checking; redirects never followed |
-| A thief of the server's database | Try passwords offline against the stored hashes and wrapped keys | Argon2id on the client (cost 3 passes, 64 MiB by default) and again on the server; the wrapped key needs the password |
+| A thief of the server's database | Try passwords offline against the stored hashes, public keys and wrapped keys | Argon2id on the client (cost 3 passes, 64 MiB by default). **Not prevented**: for an account with a vault the key slot is a verifier that costs the same per guess as the login key, so database-only theft always allows offline guessing. Only a strong password limits it |
+| Someone who recorded a login | Send it again (old login) | The v2 login signs a fresh challenge; the old login still has this problem for every account that has not moved |
+| Someone who stole a session token | Use the session | A session tied to the install key needs a proof from that key on every request (section "The v2 login and session binding") |
 | A malicious or hijacked server | Answer anything: weak settings, old data, other people's data, nothing | See "What a hostile server can and cannot do" below |
 | A person with this computer, unlocked | Everything the signed-in user can do | Out of scope. The vault locks after five minutes and on sign-out, and the key is wiped from memory |
 | A person with this computer's files, locked | Copy files, edit the program's small local files | Files are encrypted; local files are not secret (and are not trusted either) |
@@ -44,6 +46,42 @@ into every wrapping). Make the vault accept data that was changed (every layer a
 - **Withhold or delete the key data.** Then the vault cannot be unlocked on a new computer. A computer that already has a saved
   copy still opens it (offline unlock). There is no recovery key yet.
 - **Refuse service, or log who connects and when.** Nothing in the design hides that.
+
+## The v2 login and session binding (client 12.1, server 3.2.0)
+
+What changed, and what did not:
+
+- **Replay of a login is fixed for accounts on v2.** The client signs a single-use challenge together with the server's name, the
+  account, the salt and cost and the install key's thumbprint. A recorded login is useless, and so is one made against another server.
+  The old login (`/v1/auth/login`) is unchanged and still replayable for every account that has not moved to v2, until the operator turns
+  it off. There is no cutoff date.
+- **A stolen session token needs the install key.** A bound session is refused under `Bearer`, and every request needs a fresh proof from
+  that key, bound to the method, the address, the token and the body. **The install key is a file on the computer, unencrypted.**
+  Whoever can read it has the binding. It does not protect against malware running as the user or a copy of the user's files, and there
+  is no keyring or device secret yet.
+- **A proxy that terminates TLS (the Cloudflare tunnel) still reads every request and response**, and can drop or delay them. Binding
+  stops it reusing what it saw, not reading it. It also sees the public key at registration, upgrade and password change.
+- **The database is still a guessing target.** The stored public key and, for a vault account, the key slot let a thief of the database
+  test passwords offline. Nothing in v2 changes that, and no document says otherwise. A user-held account secret (LOGIN_V2_PLAN.md,
+  section 7) would, and is not built.
+- **Replay memory is per process.** After a server restart a captured request can be replayed for up to a minute. The limiter that
+  skips proofs from an address with 30 refused proofs a minute is also per process, and a shared address (a household, an office) shares
+  one allowance.
+- **Upgrade window.** An account moved to v2 is `V2_PENDING` until its first v2 sign-in; during it the old login still works. The
+  client signs in with v2 right after the upgrade; if that fails the window stays open until the next sign-in. After the first v2
+  sign-in the old hash is kept for 14 days for rollback and then cleared; a password change clears it at once and ends the rollback.
+  A hostile server can claim an account is still on the old login the first time a computer sees it; after that the client refuses.
+- **Passkey-only accounts are never upgraded**, because they never use the password login that triggers the upgrade.
+- **Sign-in with a passkey alone** can be started by anyone. The approver types a code shown only in the starting app, and is told when
+  and from which coarse network it was requested, and which account it is for. A person who is talked into typing the attacker's code
+  and confirming still gives the attacker a session, **bound to the attacker's key**. The server cannot see that the person did not
+  start it.
+- **Clock.** Proofs are valid for a minute either side; a computer whose clock is further off cannot sign in and is told to check it.
+- **Not yet verified in production:** that Cloudflare passes `DPoP`, `Content-Digest`, `Authorization: DPoP` and `Date` unchanged (only
+  `DPoP-Nonce` is confirmed so far), and that it does not rewrite the request path. The key-file permission code for Windows and macOS
+  has never been run.
+- **A damaged `scheme-pins.json` fails closed** (no old login for any account until the person resets it). `kdf-pins.json` does not: a
+  file that cannot be read is treated as empty, so the client then has only its fixed floor to compare a server's settings with.
 
 ## What the server cannot enforce
 
@@ -75,8 +113,10 @@ The server never sees a password, so it **cannot check one**. That has consequen
 1. A recovery key, as one more key slot (the format already has room for it).
 2. An opt-in device secret mixed into the key that wraps the vault key, so a stolen server database cannot be attacked offline
    without it. It needs the recovery key first.
-3. A new authentication protocol based on OPAQUE (see [OPAQUE.md](OPAQUE.md)), targeted at the 13.0 release. It would remove the
-   server's say over the stretching cost altogether and keep anything guessable off the server.
+3. A user-held account secret mixed into the vault key slot, which is what would make database-only guessing infeasible (it needs the
+   recovery slot first).
+4. A new authentication protocol based on OPAQUE (see [OPAQUE.md](OPAQUE.md)), targeted at the 13.0 release. It would remove the
+   server's say over the stretching cost altogether. It does **not**, with the vault key chain unchanged, stop guessing against the slot.
 
 ## Reporting
 

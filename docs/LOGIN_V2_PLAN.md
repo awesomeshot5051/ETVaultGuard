@@ -1,6 +1,14 @@
 # Login v2: fixing the replayable login credential
 
-Status: analysis and plan only. No production code was written or changed in either repo (client `ETVaultGuard`, server `ETVaultGuardAPI`).
+> **Implementation status (client 12.1, server 3.2.0).** Phase I (I1 to I9) is implemented. Phase R and Phase C (OPAQUE), the account secret
+> and the recovery slot are not. Where the code differs from the plan below, the code and [API.md](API.md) section 12 are authoritative:
+> `allow-unbound-sensitive` defaults to `true` (the plan said `false`), strict rules apply to every unbound session, the install thumbprint is
+> taken from the verified proof and is no longer a body field, a v2 registration and `POST /v2/users` exist, the old registration is
+> refused when the old login is off, a damaged `scheme-pins.json` fails closed, and a passkey-alone sign-in needs an approval code
+> and a confirmation. Claims below marked "UNVERIFIED" were not all closed; what is still open is stated in
+> [THREAT_MODEL.md](THREAT_MODEL.md) and [API.md](API.md) section 12. The text that follows is the plan as it was approved.
+
+Status when written: analysis and plan only. No production code was written or changed in either repo (client `ETVaultGuard`, server `ETVaultGuardAPI`).
 On approval, step 0 of the execution is to copy this file to `docs/LOGIN_V2_PLAN.md` in the client repo (and nothing else).
 Nothing below was run against a server. Every claim I could not verify is marked **UNVERIFIED**.
 

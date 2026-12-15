@@ -6,6 +6,8 @@ JavaFX, HTTP or session code, so what a reviewer must read stays small. The pass
 
 **Status.** Implemented and tested: the core (sections 1 to 6), the server's slot endpoints ([API.md](API.md) section 11, API
 server 3.1.0), the client's unlock, local copy and the explorer-style vault with its encrypted folder index (sections 7 and 8).
+The v2 login's signing key, transcripts and session binding (section 11) are implemented in `vault-core` package
+`net.englandtechnologies.crypto.login` and on the server (client 12.1, API server 3.2.0).
 Not built: the recovery slot, the device secret, backups to a location the person chooses, and server-side sync.
 
 ## 1. Goals and what is trusted
@@ -23,6 +25,7 @@ Not built: the recovery slot, the device secret, backups to a location the perso
 | `master` | Argon2id over the NFKC-normalized password, the account's 16 byte salt and the server's cost | memory, wiped at once |
 | `authKey` | HKDF-SHA256 of `master`, info `etvg-auth-v1` | sent to the server (hashed again there) |
 | `encKey` | HKDF-SHA256 of `master`, info `etvg-enc-v1` | memory, wiped after the slot is opened or made |
+| `signSeed` | HKDF-SHA256 of `master`, info `etvg-sign-v2`, the seed of the v2 login's Ed25519 key (section 11) | memory, wiped after signing; only the public key goes to the server |
 | slot KEK | HKDF-SHA256 of `encKey`, empty salt, info `etvg-kek-password-v1`, 32 bytes | memory, wiped |
 | vault key (VK) | 32 random bytes, `SecureRandom` | wrapped in key slots; plaintext in memory only while unlocked |
 | data key (DEK) | 32 random bytes per file | wrapped under the VK in the file header |
@@ -242,6 +245,10 @@ PNG, because any lossy format would destroy the data. In a text, the message is 
   [roadmap](../ROADMAP.md).
 - **The server can** withhold or delete the slots, or return an old slot (it only opens with the old password). It cannot make a
   slot open for another account.
+- **The server's database can be searched for passwords, vault accounts included.** The stored public key (v2 login) and the key slot are
+  both verifiers: a guess costs one Argon2id run, one HKDF and either one point multiplication or one AES-GCM opening. The slot is the
+  one that cannot be removed without a user-held secret or giving up offline unlock, so no document may say the database alone is
+  safe from guessing for an account that has a vault. See [docs/LOGIN_V2_PLAN.md](LOGIN_V2_PLAN.md) sections 1.2 and 7.
 - **Offline guessing.** Someone who obtains the slots (from the server's database or the local cache) can try passwords offline,
   at the cost of one Argon2id run per guess, the same cost as attacking the login hash. A device secret (planned, opt-in) is what
   raises that.
@@ -263,3 +270,73 @@ PNG, because any lossy format would destroy the data. In a text, the message is 
   `python3 vault-core/src/test/python/verify_vectors.py`; it prints `OK` when both implementations agree. The file sample is a
   single segment, so the multi-segment layout (first segment shorter by the 40 byte stream header) is covered by the Java tests only.
 - The JavaFX windows are checked by looking at them; the logic they call is in the tested classes above.
+
+## 11. The v2 login and session binding
+
+Specified here so two independent implementations can agree on every byte. The protocol around it is in [API.md](API.md) section 12;
+the reasons are in [LOGIN_V2_PLAN.md](LOGIN_V2_PLAN.md).
+
+### 11.1 The login key
+
+`signSeed = HKDF-SHA256(master, salt = empty, info = "etvg-sign-v2", 32 bytes)`, the same `master` as `authKey` and `encKey` (section 2),
+so the three are independent. `signSeed` is the seed of an Ed25519 key (RFC 8032); its public key is the only value the server stores.
+The key signs, deterministically, so a signature over the same bytes is always the same.
+
+### 11.2 The transcript
+
+What the login key signs. Every field is written as a 4 byte big endian length followed by its bytes (the encoding of section 3), and the
+label comes first, so two different field lists can never give the same bytes:
+
+| # | Field | Bytes |
+|---|---|---|
+| 1 | label | ASCII: `etvg-login-v2` (signing in), `etvg-reauth-v2` (proving the password again), `etvg-register-v2` (a new key proving it is held, at an upgrade, a password change or a registration) |
+| 2 | protocol version | 4 bytes, `1` |
+| 3 | scheme | ASCII `sig` |
+| 4 | server id | UTF-8, the server's configured `server-id`; the client checks it equals the host of its own configured address and never signs otherwise |
+| 5 | username | UTF-8, canonical (as the server returned it) |
+| 6 | challenge | 32 bytes, single use, from the server |
+| 7 | public key | 32 bytes: the key the signature is checked with (for `register`, the new key) |
+| 8 | install thumbprint | ASCII, 43 characters (RFC 7638 of the install key, base64url), or empty. For a login or a registration, the key of the proof on that very request; for a re-authentication or an upgrade, the key the session is bound to |
+| 9 | KDF salt | 16 bytes |
+| 10 to 13 | KDF version, iterations, memory in KiB, parallelism | 4 bytes each, big endian |
+
+A transcript for one label never verifies as another. Because the server rebuilds it from its own records, and the install thumbprint
+is the key of a proof the server has verified, a proxy that strips or swaps the proof makes the signature fail.
+
+### 11.3 The DPoP proof and the body digest
+
+A proof is a JWT (RFC 9449) signed by the install key. Header, exactly: `{"typ":"dpop+jwt","alg":"EdDSA","jwk":{"kty":"OKP","crv":"Ed25519","x":<key>}}`.
+Claims: `jti` (16 random bytes, base64url, new for every proof), `htm`, `htu` (configured origin plus raw path, no query), `iat`, and when they
+apply `nonce`, `ath` (base64url SHA-256 of the access token) and `cdg` (base64url SHA-256 of the body). The client writes this JSON by hand
+with fixed member names; the nonce is validated as base64url of at most 64 characters, the token and the body contribute only their
+hash, the origin is checked as `scheme://host[:port]` and the path as `A-Za-z0-9-._~/` only (so nothing needs percent-encoding and nothing
+can add a member). The body digest header is `Content-Digest: sha-256=:<standard base64>:` (RFC 9530), over the exact bytes sent.
+The key's thumbprint is `base64url(SHA-256({"crv":"Ed25519","kty":"OKP","x":"..."}))`, 43 characters.
+
+### 11.4 The nonce and the replay memory
+
+The nonce is `base64url(8 byte epoch seconds || first 16 bytes of HMAC-SHA256(key = a subkey of the server secret, seconds))`, 32
+characters, accepted for five minutes (and up to five seconds ahead). It is stateless, so it survives a restart and works across
+instances. The server remembers `(thumbprint, jti)` until `iat` plus 120 seconds, at most 100,000 entries, in memory (and only for proofs
+made with a real session's key, so made-up keys cannot fill it). After a restart that memory is empty: **a captured request can be
+replayed for up to a minute.**
+
+### 11.5 The install key file
+
+`install-key.bin` in the program's data folder, `install/` subfolder: 8 bytes `ETVGIK1\n`, then the 32 byte seed. **The seed is stored
+unencrypted. A stolen key file is a stolen binding;** the key protects a stolen session token, not malware as the user or a copy of the
+user's files. No keyring or device secret protects it yet, and nothing here should be read as claiming that. On POSIX systems the folder
+is 0700 and the file 0600 (created empty with that mode, then written, then moved into place); a file others can read is tightened before
+use or refused. On Windows the file's access control list is replaced by one entry for the owner. **That Windows code, and anything
+on macOS, was written from the API documentation and has never been run.** If no file system rule can restrict the file the key is not
+stored, the client works without binding and says so. A damaged file is never replaced silently: the person is asked, and told that
+sessions bound to the old key stop working.
+
+### 11.6 Known answers
+
+`vault-core/src/test/resources/login-v2-vectors.properties` holds, from Python/OpenSSL/libargon2: the Argon2id master, `authKey`, `signSeed`
+and the public key of a known password; the login transcript with and without a thumbprint and its signature; the server's golden
+transcripts; RFC 8032 section 7.1 tests 1 and 2; the RFC 8037 appendix A.3 thumbprint; and a DPoP proof with its `Content-Digest`.
+`vault-core/src/test/python/verify_login_v2.py` recomputes every value without Java or Tink and also parses the proof with PyJWT and
+checks it refuses tampered variants. The Java tests (client and server) check the same literals, and the server's own parser accepts
+every proof the client builds (`ClientBuiltProofsTest`, 300 proofs).
