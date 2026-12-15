@@ -20,6 +20,7 @@ import java.util.Base64;
  * <li>master: Argon2id v0x13, 16 byte salt, server supplied cost, 32 bytes</li>
  * <li>authKey: HKDF-SHA256 over master, empty salt, info {@code etvg-auth-v1}, 32 bytes</li>
  * <li>encKey: the same with info {@code etvg-enc-v1}. Never sent anywhere.</li>
+ * <li>signSeed: the same with info {@code etvg-sign-v2}, the seed of the v2 login key. Never sent anywhere.</li>
  * </ol>
  *
  * <p>Java strings cannot be wiped. Normalization creates one temporary String copy of the password
@@ -59,7 +60,8 @@ public final class ClientKeyDerivation {
             master = argon2.rawHash(params.iterations(), params.memoryKiB(), params.parallelism(), pw, salt);
             byte[] authKey = Hkdf.computeHkdf("HmacSha256", master, NO_SALT, AUTH_INFO, KEY_BYTES);
             byte[] encKey = Hkdf.computeHkdf("HmacSha256", master, NO_SALT, ENC_INFO, KEY_BYTES);
-            return new DerivedKeys(authKey, encKey);
+            byte[] signSeed = net.englandtechnologies.crypto.login.SignKeyDerivation.seedFromMaster(master);
+            return new DerivedKeys(authKey, encKey, signSeed);
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Key derivation failed.", e);
         } finally {
