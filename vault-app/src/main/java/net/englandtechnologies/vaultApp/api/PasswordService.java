@@ -72,6 +72,13 @@ public final class PasswordService {
     public CompletableFuture<Void> changePassword(Session session, char[] current, char[] next) {
         CompletableFuture<Void> result;
         try {
+            if (api.schemePins().isV2(session.user().username())) {
+                result = changeV2(session, current, next);
+                return result.whenComplete((v, error) -> {
+                    Arrays.fill(current, '\0');
+                    Arrays.fill(next, '\0');
+                });
+            }
             CompletableFuture<Prelogin> pre = api.prelogin(session.user().username());
             // The new password's settings may not be weaker than the account has now, and may not be below the floor.
             CompletableFuture<KdfDefaults> defaults = api.kdfDefaults().thenApply(d -> {
@@ -97,6 +104,77 @@ public final class PasswordService {
             Arrays.fill(current, '\0');
             Arrays.fill(next, '\0');
         });
+    }
+
+    /**
+     * An account on the v2 login: a fresh challenge, the old password proved by a signature, the new password's key
+     * registered with its own signature over the same challenge. The auth key is never derived or sent.
+     */
+    private CompletableFuture<Void> changeV2(Session session, char[] current, char[] next) {
+        String username = session.user().username();
+        CompletableFuture<ApiModels.V2Begin> begin = api.beginReauth(session.token());
+        CompletableFuture<KdfDefaults> defaults = api.kdfDefaults().thenApply(d -> {
+            api.guard().checkNewPassword(username, d);
+            return d;
+        });
+        CompletableFuture<VaultSlots> slots = currentSlots(session);
+        return begin.thenCombine(defaults, (b, d) -> new Object[]{b, d})
+                .thenCombine(slots, (pair, s) -> new Object[]{pair[0], pair[1], s})
+                .thenApplyAsync(parts -> deriveV2(session, (ApiModels.V2Begin) parts[0], (KdfDefaults) parts[1],
+                        (VaultSlots) parts[2], current, next), cryptoExecutor)
+                .thenCompose(change -> api.changePasswordV2(session.token(), change).thenRun(() -> {
+                    api.guard().remember(username, change.params(), change.version());
+                    if (change.vaultSlot() != null && afterVaultSlotChanged != null) {
+                        afterVaultSlotChanged.accept(session);
+                    }
+                }));
+    }
+
+    private ApiModels.PasswordChangeV2 deriveV2(Session session, ApiModels.V2Begin begin, KdfDefaults defaults, VaultSlots slots,
+                                                char[] current, char[] next) {
+        String username = session.user().username();
+        V2Signer.check(api, username, begin);
+        byte[] newSalt = new byte[ClientKeyDerivation.SALT_BYTES];
+        random.nextBytes(newSalt);
+        byte[] oldEnc = null;
+        byte[] newEnc = null;
+        try (DerivedKeys oldKeys = ClientKeyDerivation.derive(current, begin.salt(), begin.params());
+             DerivedKeys newKeys = ClientKeyDerivation.derive(next, newSalt, defaults.params());
+             net.englandtechnologies.crypto.login.SigningKey oldKey =
+                     net.englandtechnologies.crypto.login.SigningKey.fromSeed(oldKeys.signSeedCopy());
+             net.englandtechnologies.crypto.login.SigningKey newKey =
+                     net.englandtechnologies.crypto.login.SigningKey.fromSeed(newKeys.signSeedCopy())) {
+            String thumbprint = V2Signer.sessionThumbprint(api, session);
+            byte[] reauthSignature = V2Signer.sign(net.englandtechnologies.crypto.login.LoginTranscript.Purpose.REAUTH, oldKey,
+                    begin.serverId(), begin.username(), begin.challenge(), oldKey.publicKey(), thumbprint, begin.salt(),
+                    V2Signer.kdfOf(begin));
+            net.englandtechnologies.crypto.login.LoginTranscript.Kdf newKdf = new net.englandtechnologies.crypto.login.LoginTranscript.Kdf(
+                    defaults.version(), defaults.params().iterations(), defaults.params().memoryKiB(), defaults.params().parallelism());
+            byte[] newSignature = V2Signer.sign(net.englandtechnologies.crypto.login.LoginTranscript.Purpose.REGISTER, newKey,
+                    begin.serverId(), begin.username(), begin.challenge(), newKey.publicKey(), thumbprint, newSalt, newKdf);
+            if (slots == null) {
+                return new ApiModels.PasswordChangeV2(begin.challenge(), reauthSignature, newKey.publicKey(), newSignature,
+                        newSalt, defaults.params(), defaults.version(), null, null);
+            }
+            KeySlot password = slots.slots().stream().filter(s -> s.type() == SlotType.PASSWORD).findFirst()
+                    .orElseThrow(() -> new ApiException(ApiException.Kind.PROTOCOL, "The vault has no password slot."));
+            oldEnc = oldKeys.encKeyCopy();
+            newEnc = newKeys.encKeyCopy();
+            KeySlot replacement = KeyWrapper.rewrap(UUID.fromString(session.user().id()), oldEnc, newEnc, password);
+            return new ApiModels.PasswordChangeV2(begin.challenge(), reauthSignature, newKey.publicKey(), newSignature, newSalt,
+                    defaults.params(), defaults.version(), slots.revision(), replacement);
+        } catch (VaultException e) {
+            throw new ApiException(ApiException.Kind.INVALID_CREDENTIALS, "Invalid credentials.", e);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Key derivation failed.", e);
+        } finally {
+            if (oldEnc != null) {
+                Arrays.fill(oldEnc, (byte) 0);
+            }
+            if (newEnc != null) {
+                Arrays.fill(newEnc, (byte) 0);
+            }
+        }
     }
 
     /**

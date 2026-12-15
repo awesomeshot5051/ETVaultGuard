@@ -123,6 +123,7 @@ public final class VaultService {
     private final VaultApi vaultApi;
     private final VaultCache cache;
     private final Executor crypto;
+    private final net.englandtechnologies.vaultApp.api.ReauthService reauth;
     private final Path baseFolder;
     private final Path scratchDir;
     private final UnlockThrottle throttle;
@@ -140,6 +141,7 @@ public final class VaultService {
         this.vaultApi = vaultApi;
         this.cache = cache;
         this.crypto = crypto;
+        this.reauth = new net.englandtechnologies.vaultApp.api.ReauthService(api, crypto);
         this.baseFolder = baseFolder;
         this.scratchDir = scratchDir;
         this.throttle = throttle;
@@ -256,7 +258,8 @@ public final class VaultService {
             UUID userId = UUID.fromString(session.user().id());
             result = api.prelogin(session.user().username())
                     .thenApplyAsync(pre -> prepare(userId, pre, password), crypto)
-                    .thenCompose(prepared -> vaultApi.replace(session.token(), prepared.authKeyText(), 0, List.of(prepared.slot()))
+                    .thenCompose(prepared -> proof(session, prepared, password)
+                            .thenCompose(proof -> vaultApi.replace(session.token(), proof, 0, List.of(prepared.slot())))
                             .handle((stored, error) -> {
                                 if (error != null) {
                                     prepared.vaultKey().close();
@@ -274,6 +277,18 @@ public final class VaultService {
     }
 
     private record Prepared(VaultKey vaultKey, KeySlot slot, String authKeyText, Prelogin pre) {
+    }
+
+    /**
+     * The proof of the password that replacing the slots needs: the auth key already derived for an account on the old
+     * login, or a v2 proof (a signature over a fresh server challenge, which derives once more) for an account on v2.
+     */
+    private CompletableFuture<net.englandtechnologies.vaultApp.api.PasswordProof> proof(Session session, Prepared prepared,
+                                                                                         char[] password) {
+        if (api.schemePins().isV2(session.user().username())) {
+            return reauth.prove(session, password);
+        }
+        return CompletableFuture.completedFuture(net.englandtechnologies.vaultApp.api.PasswordProof.v1(prepared.authKeyText()));
     }
 
     private Prepared prepare(UUID userId, Prelogin pre, char[] password) {

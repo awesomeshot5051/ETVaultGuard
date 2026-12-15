@@ -329,4 +329,44 @@ public final class ApiModels {
             return "TotpSetup[redacted]";
         }
     }
+
+    /**
+     * The answer to {@code POST /v2/auth/begin}, {@code /v2/auth/reauth/begin} and {@code /v2/auth/upgrade/begin}: what the
+     * client needs to derive its key and sign. Every field was checked for shape before this exists; the server id and the
+     * password-protection settings are checked by the caller before anything is derived or signed.
+     *
+     * @param serverId   the server's own name, which is inside the signed text and must equal the host of the configured address
+     * @param username   the canonical username, which is inside the signed text
+     * @param challenge  32 bytes, good once
+     * @param salt       16 bytes
+     * @param params     the account's Argon2 settings
+     * @param kdfVersion the parameter set version
+     */
+    public record V2Begin(String serverId, int protocolVersion, String scheme, String username, byte[] challenge,
+                          byte[] salt, KdfParameters params, int kdfVersion) {
+        @Override
+        public String toString() {
+            return "V2Begin[username=" + username + ", challenge=redacted]";
+        }
+    }
+
+    /**
+     * A password change for an account on the v2 login: no auth key travels. The old password is proved by a signature over a
+     * fresh challenge, and the new password's key is registered together with its own signature over the same challenge.
+     *
+     * @param reauthChallenge   the challenge from {@code /v2/auth/reauth/begin}
+     * @param reauthSignature   the old login key's signature over the {@code etvg-reauth-v2} transcript
+     * @param newPublicKey      the Ed25519 key derived from the new password and the new salt
+     * @param newKeySignature   that key's signature over the {@code etvg-register-v2} transcript (same challenge, new salt, new cost)
+     * @param expectedRevision  the revision of the vault key slots that were read, or null without a vault
+     * @param vaultSlot         the new PASSWORD key slot, or null without a vault
+     */
+    public record PasswordChangeV2(byte[] reauthChallenge, byte[] reauthSignature, byte[] newPublicKey, byte[] newKeySignature,
+                                   byte[] newSalt, KdfParameters params, int version, Integer expectedRevision,
+                                   net.englandtechnologies.crypto.vault.KeySlot vaultSlot) {
+        @Override
+        public String toString() {
+            return "PasswordChangeV2[keys=redacted]";
+        }
+    }
 }

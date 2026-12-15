@@ -46,6 +46,18 @@ public class ApiException extends RuntimeException {
         TRANSPORT,
         /** The server certificate was not accepted. */
         TLS,
+        /** 403 binding_required: the server only accepts sessions tied to this computer's key, and this one has none. */
+        BINDING_REQUIRED,
+        /** The server rejected the request's proof and this computer's clock is off from the server's by more than the proof allows. */
+        CLOCK_SKEW,
+        /** The server rejected the request's proof for a reason that is not the clock. Never retried silently. */
+        BINDING_REJECTED,
+        /** The server's own name in its answer is not the host of the configured server address. Nothing was signed. */
+        SERVER_ID_MISMATCH,
+        /** The account has signed in with the v2 login before, and the server now offers only the old one. Nothing was sent. */
+        SCHEME_DOWNGRADE,
+        /** 401 use_dpop_nonce. Handled inside the client by one retry; it only reaches a caller if the retry failed too. */
+        USE_DPOP_NONCE,
         /** The server answered, but not in the way the contract says (or sent unsafe parameters). */
         PROTOCOL
     }

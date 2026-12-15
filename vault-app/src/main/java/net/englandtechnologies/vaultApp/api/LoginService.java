@@ -2,23 +2,58 @@ package net.englandtechnologies.vaultApp.api;
 
 import net.englandtechnologies.crypto.ClientKeyDerivation;
 import net.englandtechnologies.crypto.DerivedKeys;
+import net.englandtechnologies.crypto.KdfParameters;
+import net.englandtechnologies.crypto.login.LoginTranscript;
+import net.englandtechnologies.crypto.login.SigningKey;
 import net.englandtechnologies.vaultApp.api.ApiModels.Prelogin;
+import net.englandtechnologies.vaultApp.api.ApiModels.V2Begin;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
 /**
- * The login flow: prelogin, derive the keys, login.
+ * The login flow (docs/LOGIN_V2_PLAN.md).
  *
- * <p>The password array handed to {@link #login} is wiped when the flow ends, whatever the outcome.
- * The derived keys are wiped as soon as the login request has been built. Argon2 runs on the
- * executor given at construction, never on the caller's thread.</p>
+ * <p><b>v2 first.</b> A sign-in asks the server for a v2 challenge ({@code /v2/auth/begin}), derives the keys, signs a
+ * transcript that names the server, the account, the challenge and this computer's install key, and sends the signature. No
+ * password-equivalent crosses the network. If the server has no v2 login (404) the old flow runs exactly as before:
+ * prelogin, auth key, login.</p>
+ *
+ * <p><b>No downgrade.</b> Once an account has signed in with v2 on this computer ({@link SchemePins.State#V2}) the old login
+ * is never used for it again, whatever the server says: a server that suddenly offers only the old login gets
+ * {@link ApiException.Kind#SCHEME_DOWNGRADE}, and a refused signature is a refused sign-in, not a reason to send the auth key.
+ * Before that pin exists (first sign-in on this computer, or an account that is still on the old login) a refused v2 sign-in
+ * falls back to the old login with the same derived keys; the server does not count the v2 attempt of an account that has no
+ * v2 key as a wrong password.</p>
+ *
+ * <p><b>Upgrade.</b> After a sign-in with the old login the client registers the account's v2 key
+ * ({@code /v2/auth/upgrade}, proving the old login with the auth key) and immediately signs in with v2 once, so the
+ * account is not left waiting in {@code V2_PENDING}. An account with an authenticator app needs a fresh code for the
+ * upgrade: the keys are then kept in memory, for at most {@value #PENDING_MINUTES} minutes, until the person gives the code
+ * ({@link #upgradeAfterSecondFactor}) or declines ({@link #discardPendingUpgrade}). An upgrade that fails never fails the
+ * sign-in.</p>
+ *
+ * <p>The password array handed to {@link #login} is wiped when the flow ends, whatever the outcome. Argon2 runs on the executor
+ * given at construction, never on the caller's thread. Nothing secret is logged.</p>
  */
 public final class LoginService {
 
+    private static final Logger log = LoggerFactory.getLogger(LoginService.class);
+    static final int PENDING_MINUTES = 10;
+
     private final ApiClient api;
     private final Executor cryptoExecutor;
+
+    /** Keys kept after an old-style sign-in until the account has been upgraded. At most one. */
+    private final Object lock = new Object();
+    private Pending pending;
 
     /**
      * @param api            the API client
@@ -28,6 +63,41 @@ public final class LoginService {
         this.api = api;
         this.cryptoExecutor = cryptoExecutor;
     }
+
+    /** @return this computer's install key state, for the login screen to report a damaged key */
+    public InstallBinding installBinding() {
+        return api.binding();
+    }
+
+    /** What the upgrade needs, kept only until it is done. Wipes the keys when closed. */
+    private static final class Pending implements AutoCloseable {
+        final String key;
+        final DerivedKeys keys;
+        final byte[] salt;
+        final KdfParameters params;
+        final int kdfVersion;
+        final Instant created = Instant.now();
+        volatile boolean needsCode;
+
+        Pending(String key, DerivedKeys keys, byte[] salt, KdfParameters params, int kdfVersion) {
+            this.key = key;
+            this.keys = keys;
+            this.salt = salt.clone();
+            this.params = params;
+            this.kdfVersion = kdfVersion;
+        }
+
+        boolean expired() {
+            return Duration.between(created, Instant.now()).toMinutes() >= PENDING_MINUTES;
+        }
+
+        @Override
+        public void close() {
+            keys.close();
+        }
+    }
+
+    // ------------------------------------------------------------------ sign in
 
     /**
      * Signs in. Takes ownership of {@code password} and wipes it.
@@ -39,43 +109,132 @@ public final class LoginService {
     public CompletableFuture<ApiModels.LoginStep> login(String username, char[] password) {
         CompletableFuture<ApiModels.LoginStep> result;
         try {
-            result = api.prelogin(username)
-                    .thenCompose(pre -> CompletableFuture.supplyAsync(() -> derive(password, pre), cryptoExecutor)
-                            .thenCompose(derived -> {
-                                try (derived) {
-                                    return api.login(username, derived.authKeyText());
-                                }
-                            })
-                            // The server accepted the key, so these were the account's real settings: remember them.
-                            .thenApply(answer -> {
-                                api.guard().remember(username, pre.params(), pre.version());
-                                return answer;
-                            }))
-                    .thenApply(answer -> switch (answer) {
-                        case ApiModels.LoginResult done -> new ApiModels.SignedIn(Session.from(done));
-                        case ApiModels.MfaChallenge challenge -> new ApiModels.SecondFactorNeeded(challenge);
-                    });
+            discardPendingUpgrade();
+            result = api.beginV2(username).handle((begin, error) -> {
+                if (error == null) {
+                    return v2(username, password, begin);
+                }
+                ApiException failure = unwrap(error);
+                if (failure.kind() != ApiException.Kind.UNSUPPORTED) {
+                    return CompletableFuture.<ApiModels.LoginStep>failedFuture(failure);
+                }
+                // The server has no v2 login. For an account that signed in with v2 before this is a downgrade: refuse.
+                if (api.schemePins().forbidsV1(username)) {
+                    return CompletableFuture.<ApiModels.LoginStep>failedFuture(new ApiException(ApiException.Kind.SCHEME_DOWNGRADE,
+                            "The account signed in with v2 before and the server now offers only the old login. Nothing was sent."));
+                }
+                return v1(username, password);
+            }).thenCompose(future -> future);
         } catch (RuntimeException e) {
             result = CompletableFuture.failedFuture(e);
         }
         return result.whenComplete((session, error) -> Arrays.fill(password, '\0'));
     }
 
+    /** The old flow, unchanged: prelogin, derive, login. For a server that has no v2 login. */
+    private CompletableFuture<ApiModels.LoginStep> v1(String username, char[] password) {
+        return api.prelogin(username)
+                .thenCompose(pre -> CompletableFuture.supplyAsync(() -> derive(password, pre), cryptoExecutor)
+                        .thenCompose(derived -> {
+                            try (derived) {
+                                return api.login(username, derived.authKeyText());
+                            }
+                        })
+                        // The server accepted the key, so these were the account's real settings: remember them.
+                        .thenApply(answer -> {
+                            api.guard().remember(username, pre.params(), pre.version());
+                            return answer;
+                        }))
+                .thenApply(LoginService::step);
+    }
+
+    /** The v2 flow, with the old login as the fallback for an account that has no pin. */
+    private CompletableFuture<ApiModels.LoginStep> v2(String username, char[] password, V2Begin begin) {
+        try {
+            V2Signer.check(api, username, begin);
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        return CompletableFuture.supplyAsync(() -> derive(password, new Prelogin(begin.salt(), begin.params(), begin.kdfVersion())),
+                        cryptoExecutor)
+                .thenCompose(keys -> signAndSend(username, begin, keys).handle((answer, error) -> {
+                    if (error == null) {
+                        keys.close();
+                        api.guard().remember(username, begin.params(), begin.kdfVersion());
+                        api.schemePins().raise(username, SchemePins.State.V2);
+                        return CompletableFuture.completedFuture(step(answer));
+                    }
+                    ApiException failure = unwrap(error);
+                    boolean refused = failure.kind() == ApiException.Kind.INVALID_CREDENTIALS;
+                    if (!refused || api.schemePins().forbidsV1(username)) {
+                        keys.close();
+                        return CompletableFuture.<ApiModels.LoginStep>failedFuture(failure);
+                    }
+                    // No pin: this computer has never signed this account in with v2. Try the old login with the same keys.
+                    return oldLoginWithKeys(username, begin, keys, failure);
+                }))
+                .thenCompose(future -> future);
+    }
+
+    private CompletableFuture<ApiModels.LoginAnswer> signAndSend(String username, V2Begin begin, DerivedKeys keys) {
+        byte[] signature;
+        try (SigningKey key = SigningKey.fromSeed(keys.signSeedCopy())) {
+            String thumbprint = api.binding().thumbprintIfBinding().orElse("");
+            signature = V2Signer.sign(LoginTranscript.Purpose.LOGIN, key, begin.serverId(), begin.username(), begin.challenge(),
+                    key.publicKey(), thumbprint, begin.salt(), V2Signer.kdfOf(begin));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        return api.loginV2(begin.username(), begin.challenge(), signature);
+    }
+
+    private CompletableFuture<ApiModels.LoginStep> oldLoginWithKeys(String username, V2Begin begin, DerivedKeys keys,
+                                                                    ApiException v2Failure) {
+        // The settings are the account's own (they came from the same server answer the v2 attempt used), so the same
+        // keys are the old login's keys.
+        return api.login(username, keys.authKeyText()).handle((answer, error) -> {
+            if (error != null) {
+                keys.close();
+                ApiException failure = unwrap(error);
+                // Both refused: say what a wrong password says, not something about the schemes.
+                throw failure.kind() == ApiException.Kind.INVALID_CREDENTIALS ? v2Failure : failure;
+            }
+            api.guard().remember(username, begin.params(), begin.kdfVersion());
+            if (api.schemePins().isV2(username)) {
+                keys.close(); // already upgraded (V2_PENDING): nothing to register
+                return step(answer);
+            }
+            Pending kept = new Pending(KdfPins.key("", username), keys, begin.salt(), begin.params(), begin.kdfVersion());
+            kept.needsCode = answer instanceof ApiModels.MfaChallenge c && c.offers("totp");
+            synchronized (lock) {
+                closePending();
+                pending = kept;
+            }
+            return step(answer);
+        }).thenCompose(this::upgradeNowIfSignedIn);
+    }
+
+    private CompletableFuture<ApiModels.LoginStep> upgradeNowIfSignedIn(ApiModels.LoginStep step) {
+        if (step instanceof ApiModels.SignedIn signedIn) {
+            return autoUpgrade(signedIn.session()).thenApply(ApiModels.SignedIn::new);
+        }
+        return CompletableFuture.completedFuture(step);
+    }
+
+    private static ApiModels.LoginStep step(ApiModels.LoginAnswer answer) {
+        return switch (answer) {
+            case ApiModels.LoginResult done -> new ApiModels.SignedIn(Session.from(done));
+            case ApiModels.MfaChallenge challenge -> new ApiModels.SecondFactorNeeded(challenge);
+        };
+    }
+
+    // ------------------------------------------------------------------ second factor and passkeys
+
     /**
      * Finishes a sign-in with an authenticator-app code ({@code totp}) or a recovery code ({@code recovery}).
      */
-    /**
-     * The person's decision to accept weaker password-protection settings than this computer last saw. Nothing is
-     * signed in by this: they sign in again.
-     */
-    public void acceptWeakerSettings(KdfRejectedException rejected) {
-        if (rejected.reason() == KdfRejectedException.Reason.WEAKER_THAN_PINNED && rejected.username() != null) {
-            api.guard().acceptWeaker(rejected.username(), rejected.offered(), rejected.offeredVersion());
-        }
-    }
-
     public CompletableFuture<Session> verifySecondFactor(ApiModels.MfaChallenge challenge, String method, String code) {
-        return api.verifySecondFactor(challenge.token(), method, code).thenApply(Session::from);
+        return api.verifySecondFactor(challenge.token(), method, code).thenApply(Session::from).thenCompose(this::autoUpgrade);
     }
 
     /**
@@ -88,8 +247,10 @@ public final class LoginService {
     /**
      * @return the session once the browser has finished, or empty while it has not
      */
-    public CompletableFuture<java.util.Optional<Session>> pollPasskey(ApiModels.MfaChallenge challenge, ApiModels.Ceremony ceremony) {
-        return api.pollPasskeySignIn(challenge.token(), ceremony.id()).thenApply(done -> done.map(Session::from));
+    public CompletableFuture<Optional<Session>> pollPasskey(ApiModels.MfaChallenge challenge, ApiModels.Ceremony ceremony) {
+        return api.pollPasskeySignIn(challenge.token(), ceremony.id()).thenCompose(done -> done.isPresent()
+                ? autoUpgrade(Session.from(done.get())).thenApply(Optional::of)
+                : CompletableFuture.completedFuture(Optional.<Session>empty()));
     }
 
     /**
@@ -102,8 +263,169 @@ public final class LoginService {
     /**
      * @return the session once the browser has finished, or empty while it has not
      */
-    public CompletableFuture<java.util.Optional<Session>> pollPasswordless(ApiModels.PasswordlessStart start) {
+    public CompletableFuture<Optional<Session>> pollPasswordless(ApiModels.PasswordlessStart start) {
         return api.pollPasswordless(start).thenApply(done -> done.map(Session::from));
+    }
+
+    /**
+     * The person's decision to accept weaker password-protection settings than this computer last saw. Nothing is
+     * signed in by this: they sign in again.
+     */
+    public void acceptWeakerSettings(KdfRejectedException rejected) {
+        if (rejected.reason() == KdfRejectedException.Reason.WEAKER_THAN_PINNED && rejected.username() != null) {
+            api.guard().acceptWeaker(rejected.username(), rejected.offered(), rejected.offeredVersion());
+        }
+    }
+
+    // ------------------------------------------------------------------ the upgrade
+
+    /** How an upgrade attempt ended. */
+    public enum UpgradeStatus {
+        /** Registered, and the first v2 sign-in was made. {@link UpgradeOutcome#session()} is the new session if it got one. */
+        UPGRADED,
+        /** The account has an authenticator app: ask for a fresh code and call {@link #upgradeAfterSecondFactor}. */
+        NEEDS_CODE,
+        /** The code was not accepted. The keys are kept so the person can try again. */
+        WRONG_CODE,
+        /** There is nothing to upgrade (already on v2, or the server has no v2 login). */
+        NOT_APPLICABLE,
+        /** It did not work. The sign-in stands as it was; the next sign-in tries again. */
+        FAILED
+    }
+
+    /**
+     * @param session the session to use from now on when the first v2 sign-in produced one, otherwise null (keep the old one)
+     */
+    public record UpgradeOutcome(UpgradeStatus status, Session session) {
+    }
+
+    /** @return true if keys are waiting for a fresh authenticator-app code to finish upgrading this session's account */
+    public boolean upgradeWaitingForCode(Session session) {
+        synchronized (lock) {
+            return pending != null && !pending.expired() && pending.needsCode
+                    && pending.key.equals(KdfPins.key("", session.user().username()));
+        }
+    }
+
+    /**
+     * Finishes an upgrade that needs a fresh code.
+     *
+     * @param method {@code totp} or {@code recovery}
+     */
+    public CompletableFuture<UpgradeOutcome> upgradeAfterSecondFactor(Session session, String method, String code) {
+        return upgrade(session, method, code);
+    }
+
+    /** The person declined, or the program is closing: wipe the kept keys. The account stays on the old login. */
+    public void discardPendingUpgrade() {
+        synchronized (lock) {
+            closePending();
+        }
+    }
+
+    private void closePending() {
+        if (pending != null) {
+            pending.close();
+            pending = null;
+        }
+    }
+
+    private CompletableFuture<Session> autoUpgrade(Session session) {
+        if (upgradeWaitingForCode(session)) {
+            return CompletableFuture.completedFuture(session); // the caller asks the person for a code
+        }
+        return upgrade(session, null, null).thenApply(outcome -> outcome.session() != null ? outcome.session() : session);
+    }
+
+    private CompletableFuture<UpgradeOutcome> upgrade(Session session, String mfaMethod, String mfaCode) {
+        Pending kept;
+        synchronized (lock) {
+            kept = pending;
+            if (kept != null && kept.expired()) {
+                closePending();
+                kept = null;
+            }
+        }
+        String username = session.user().username();
+        if (kept == null || !kept.key.equals(KdfPins.key("", username))) {
+            return CompletableFuture.completedFuture(new UpgradeOutcome(UpgradeStatus.NOT_APPLICABLE, null));
+        }
+        if (kept.needsCode && mfaCode == null) {
+            return CompletableFuture.completedFuture(new UpgradeOutcome(UpgradeStatus.NEEDS_CODE, null));
+        }
+        Pending use = kept;
+        return api.beginUpgrade(session.token()).thenCompose(begin -> {
+            V2Signer.check(api, username, begin);
+            if (!Arrays.equals(begin.salt(), use.salt) || !begin.params().equals(use.params)) {
+                // The keys were derived with other settings than the account has now: registering them would lock the person out.
+                throw new ApiException(ApiException.Kind.PROTOCOL, "The account's settings changed during sign-in.");
+            }
+            byte[] publicKey;
+            byte[] signature;
+            try (SigningKey key = SigningKey.fromSeed(use.keys.signSeedCopy())) {
+                publicKey = key.publicKey();
+                signature = V2Signer.sign(LoginTranscript.Purpose.REGISTER, key, begin.serverId(), begin.username(),
+                        begin.challenge(), publicKey, V2Signer.sessionThumbprint(api, session), begin.salt(), V2Signer.kdfOf(begin));
+            }
+            return api.upgrade(session.token(), use.keys.authKeyText(), publicKey, begin.challenge(), signature, mfaMethod, mfaCode);
+        }).thenCompose(done -> {
+            api.schemePins().raise(username, SchemePins.State.V2_PENDING);
+            return firstV2SignIn(username, use, session);
+        }).handle((outcome, error) -> {
+            if (error == null) {
+                finish(use);
+                return outcome;
+            }
+            ApiException failure = unwrap(error);
+            if (failure.kind() == ApiException.Kind.INVALID_CREDENTIALS && mfaCode != null) {
+                return new UpgradeOutcome(UpgradeStatus.WRONG_CODE, null); // keys stay for another try
+            }
+            log.warn("The login upgrade did not complete ({}); the sign-in stands as it was.", failure.kind());
+            finish(use);
+            return new UpgradeOutcome(UpgradeStatus.FAILED, null);
+        });
+    }
+
+    private void finish(Pending used) {
+        synchronized (lock) {
+            if (pending == used) {
+                closePending();
+            } else {
+                used.close();
+            }
+        }
+    }
+
+    /** The first v2 sign-in, which is what moves the account from V2_PENDING to V2 on the server. */
+    private CompletableFuture<UpgradeOutcome> firstV2SignIn(String username, Pending use, Session oldSession) {
+        return api.beginV2(username).thenCompose(begin -> {
+            V2Signer.check(api, username, begin);
+            return signAndSend(username, begin, use.keys).thenApply(answer -> {
+                api.schemePins().raise(username, SchemePins.State.V2);
+                if (answer instanceof ApiModels.LoginResult done) {
+                    // The old session is no longer needed. Best effort: it expires by itself otherwise.
+                    api.logout(oldSession.token()).exceptionally(e -> null);
+                    return new UpgradeOutcome(UpgradeStatus.UPGRADED, Session.from(done));
+                }
+                // A second factor is asked for again: the account is on v2 now, and the session that exists keeps being used.
+                return new UpgradeOutcome(UpgradeStatus.UPGRADED, null);
+            });
+        }).exceptionally(error -> {
+            // Registered, but the first v2 sign-in did not happen. The account is V2_PENDING; the next sign-in completes it.
+            log.warn("The first v2 sign-in after the upgrade did not complete ({}).", unwrap(error).kind());
+            return new UpgradeOutcome(UpgradeStatus.UPGRADED, null);
+        });
+    }
+
+    // ------------------------------------------------------------------ helpers
+
+    private static ApiException unwrap(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause instanceof ApiException api ? api
+                : new ApiException(ApiException.Kind.PROTOCOL, "Login failed: " + cause.getClass().getSimpleName(), cause);
     }
 
     private static DerivedKeys derive(char[] password, Prelogin pre) {

@@ -50,6 +50,7 @@ public final class StubServer implements AutoCloseable {
     private final HttpsServer server;
     private final Path certificate;
     private final Map<String, Reply> replies = new ConcurrentHashMap<>();
+    private final Map<String, java.util.function.Function<Seen, Reply>> handlers = new ConcurrentHashMap<>();
     private final List<Seen> seen = new CopyOnWriteArrayList<>();
 
     public StubServer() throws Exception {
@@ -83,9 +84,12 @@ public final class StubServer implements AutoCloseable {
             exchange.getRequestHeaders().forEach((k, v) -> headers.put(k.toLowerCase(), String.join(",", v)));
             String path = exchange.getRequestURI().getPath();
             String query = exchange.getRequestURI().getRawQuery();
-            seen.add(new Seen(exchange.getRequestMethod(), path, query, headers, new String(requestBody, StandardCharsets.UTF_8)));
+            Seen request = new Seen(exchange.getRequestMethod(), path, query, headers, new String(requestBody, StandardCharsets.UTF_8));
+            seen.add(request);
+            var handler = handlers.get(exchange.getRequestMethod() + " " + path);
+            // A handler computes the answer from the request (and may count calls); otherwise a programmed reply is used.
             // A reply programmed for "METHOD /path?query" wins over one for "METHOD /path".
-            Reply reply = replies.getOrDefault(exchange.getRequestMethod() + " " + path + (query == null ? "" : "?" + query),
+            Reply reply = handler != null ? handler.apply(request) : replies.getOrDefault(exchange.getRequestMethod() + " " + path + (query == null ? "" : "?" + query),
                     replies.getOrDefault(exchange.getRequestMethod() + " " + path,
                             Reply.json(404, "{\"ok\":false,\"error\":\"not_found\"}")));
             reply.headers().forEach((k, v) -> exchange.getResponseHeaders().add(k, v));
@@ -118,6 +122,12 @@ public final class StubServer implements AutoCloseable {
     /** Programs the answer for "METHOD /path" or "METHOD /path?query". */
     public StubServer on(String method, String path, Reply reply) {
         replies.put(method + " " + path, reply);
+        return this;
+    }
+
+    /** Programs an answer that is computed from each request, for flows where the answer depends on what was sent. */
+    public StubServer handle(String method, String path, java.util.function.Function<Seen, Reply> handler) {
+        handlers.put(method + " " + path, handler);
         return this;
     }
 

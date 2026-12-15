@@ -49,7 +49,9 @@ final class LoginView {
     LoginView(LoginService loginService, BrowserLauncher browser, Consumer<Session> onSuccess, String notice, boolean isError) {
         this.loginService = loginService;
         this.browser = browser;
-        this.onSuccess = onSuccess;
+        // Every way of signing in ends here, so an account that still has to finish upgrading to the newer sign-in method is
+        // asked for the one thing it needs (a fresh authenticator code) before the session is used.
+        this.onSuccess = session -> finishSignIn(session, onSuccess);
 
         Label title = new Label("ETVaultGuard");
         title.getStyleClass().add("login-title");
@@ -122,6 +124,77 @@ final class LoginView {
 
     void focusFirstField() {
         Platform.runLater(() -> (usernameField.getText().isEmpty() ? usernameField : passwordField).requestFocus());
+        if (!installKeyChecked) {
+            installKeyChecked = true;
+            Platform.runLater(this::checkInstallKey);
+        }
+    }
+
+    private boolean installKeyChecked;
+
+    /**
+     * The key that ties sign-ins to this computer is damaged. It is replaced only if the person says so: the warning
+     * explains that sessions tied to the old key stop working, and Cancel (the default) leaves everything as it is.
+     */
+    private void checkInstallKey() {
+        if (loginService.installBinding().state() != net.englandtechnologies.vaultApp.api.InstallBinding.State.DAMAGED) {
+            return;
+        }
+        boolean replaced = loginService.installBinding().repairDamagedKey(() -> {
+            javafx.scene.control.ButtonType cancel = new javafx.scene.control.ButtonType("Cancel",
+                    javafx.scene.control.ButtonBar.ButtonData.CANCEL_CLOSE);
+            javafx.scene.control.ButtonType replace = new javafx.scene.control.ButtonType("Replace Key",
+                    javafx.scene.control.ButtonBar.ButtonData.OTHER);
+            javafx.scene.control.Alert alert = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.WARNING);
+            alert.initOwner(scene.getWindow());
+            alert.setTitle("Replace This Computer's Key?");
+            alert.setHeaderText("The key that ties your sign-ins to this computer is damaged");
+            alert.setContentText(net.englandtechnologies.vaultApp.api.InstallBinding.damagedKeyWarning());
+            alert.getButtonTypes().setAll(cancel, replace);
+            ((Button) alert.getDialogPane().lookupButton(cancel)).setDefaultButton(true);
+            ((Button) alert.getDialogPane().lookupButton(replace)).setDefaultButton(false);
+            Alerts.style(alert);
+            return alert.showAndWait().filter(b -> b == replace).isPresent();
+        });
+        showMessage(replaced ? "A new key was created for this computer. Sign in again where asked."
+                : "Sign-ins are not tied to this computer until the damaged key is replaced.", !replaced);
+    }
+
+    /**
+     * A sign-in finished. If the account is waiting to finish upgrading and needs a fresh authenticator code, ask for it
+     * (or let the person skip: the account then stays on the old sign-in method and is offered again next time).
+     */
+    private void finishSignIn(Session session, Consumer<Session> next) {
+        if (!loginService.upgradeWaitingForCode(session)) {
+            next.accept(session);
+            return;
+        }
+        javafx.scene.control.TextInputDialog dialog = new javafx.scene.control.TextInputDialog();
+        dialog.initOwner(scene.getWindow());
+        dialog.setTitle("Finish Upgrading Sign-In");
+        dialog.setHeaderText("Enter a new code from your authenticator app");
+        dialog.setContentText("Code (a recovery code also works). Cancel to do this next time:");
+        Alerts.style(dialog);
+        java.util.Optional<String> code = dialog.showAndWait().map(String::trim).filter(c -> !c.isEmpty());
+        if (code.isEmpty()) {
+            loginService.discardPendingUpgrade();
+            next.accept(session);
+            return;
+        }
+        String method = code.get().matches("\\d{6}") ? "totp" : "recovery";
+        loginService.upgradeAfterSecondFactor(session, method, code.get()).whenComplete((outcome, error) -> Platform.runLater(() -> {
+            if (error != null || outcome == null || outcome.status() == LoginService.UpgradeStatus.WRONG_CODE) {
+                if (error == null && outcome != null) {
+                    showMessage("That code was not accepted.", true);
+                    finishSignIn(session, next);
+                    return;
+                }
+                loginService.discardPendingUpgrade();
+                next.accept(session);
+                return;
+            }
+            next.accept(outcome.session() != null ? outcome.session() : session);
+        }));
     }
 
     private void submit() {
@@ -208,7 +281,12 @@ final class LoginView {
             case RATE_LIMITED -> "Too many attempts. Try again in " + waitText(api.retryAfterSeconds()) + ".";
             case SERVER_UNAVAILABLE, TRANSPORT -> "The server is unavailable. Check your connection and try again.";
             case TLS -> "The server's security certificate could not be verified.";
-            case INVALID_SESSION, PROTOCOL, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED,
+            case CLOCK_SKEW -> api.getMessage();
+            case BINDING_REQUIRED -> "This server only accepts sign-ins tied to this computer's key, and no key could be used.";
+            case BINDING_REJECTED -> "The server did not accept this computer's proof. Try again; if it keeps happening, check the server address.";
+            case SERVER_ID_MISMATCH -> "The server named itself differently from the configured address, so nothing was sent. Check the server address.";
+            case SCHEME_DOWNGRADE -> "This account used the newer sign-in before and the server now offers only the old one, so the program refuses to sign in. Contact your administrator.";
+            case INVALID_SESSION, PROTOCOL, USE_DPOP_NONCE, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED,
                  VAULT_CONFLICT, VAULT_SLOT_REQUIRED, KDF_REJECTED ->
                     "The server sent an unexpected response.";
         };

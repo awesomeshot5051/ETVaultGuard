@@ -218,13 +218,20 @@ public final class AdminApi {
     /**
      * Starts a session as another user (SuperAdmin only).
      *
-     * @param currentAuthKey the caller's own auth key, derived from their password
+     * @param currentAuthKey the caller's own auth key, derived from their password (an account on the old login)
      */
     public CompletableFuture<Session> switchUser(String token, String targetUserId, String currentAuthKey) {
-        String body = api.mapper().createObjectNode()
-                .put("targetUserId", targetUserId).put("currentAuthKey", currentAuthKey).toString();
-        return api.call("POST", "/v1/admin/switch-user", token, body)
-                .thenApply(node -> Session.from(api.toLoginResult(node)));
+        return switchUser(token, targetUserId, PasswordProof.v1(currentAuthKey));
+    }
+
+    /**
+     * @param proof the caller's own proof of their password, in the form their account's scheme needs
+     */
+    public CompletableFuture<Session> switchUser(String token, String targetUserId, PasswordProof proof) {
+        ObjectNode body = api.mapper().createObjectNode().put("targetUserId", targetUserId);
+        proof.addTo(body);
+        return api.call("POST", "/v1/admin/switch-user", token, body.toString())
+                .thenApply(node -> Session.from(api.toLoginResultFor(token, node)));
     }
 
     // ---------------------------------------------------------------- messages

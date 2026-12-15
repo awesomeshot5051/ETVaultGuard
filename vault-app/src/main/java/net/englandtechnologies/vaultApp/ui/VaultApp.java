@@ -53,7 +53,13 @@ public final class VaultApp extends Application {
             net.englandtechnologies.vaultApp.config.AppConfig config = Launcher.getConfig();
             KdfGuard guard = new KdfGuard(config.kdfPolicy(),
                     new KdfPins(net.englandtechnologies.utilities.AppDirectories.root().resolve("kdf-pins.json")), config.serverUrl());
-            ApiClient api = new ApiClient(config, guard);
+            // The install key ties sign-ins to this computer (a damaged key is reported by the login screen, which asks
+            // before replacing it). The scheme pins stop an account that signed in with v2 from being pushed back to v1.
+            ApiClient api = new ApiClient(config, guard,
+                    net.englandtechnologies.vaultApp.api.InstallBinding.open(new net.englandtechnologies.crypto.login.FileInstallKeyStore(
+                            net.englandtechnologies.utilities.AppDirectories.root().resolve("install"))),
+                    net.englandtechnologies.vaultApp.api.SchemePins.inFile(
+                            net.englandtechnologies.utilities.AppDirectories.root().resolve("scheme-pins.json"), config.serverUrl()));
             cryptoExecutor = Executors.newFixedThreadPool(1, daemon("etvg-crypto"));
             scheduler = Executors.newSingleThreadScheduledExecutor(daemon("etvg-session"));
 
