@@ -183,13 +183,16 @@ final class LoginView {
         }
         String method = code.get().matches("\\d{6}") ? "totp" : "recovery";
         loginService.upgradeAfterSecondFactor(session, method, code.get()).whenComplete((outcome, error) -> Platform.runLater(() -> {
-            if (error != null || outcome == null || outcome.status() == LoginService.UpgradeStatus.WRONG_CODE) {
-                if (error == null && outcome != null) {
-                    showMessage("That code was not accepted.", true);
-                    finishSignIn(session, next);
-                    return;
-                }
+            if (error == null && outcome != null && outcome.status() == LoginService.UpgradeStatus.WRONG_CODE) {
+                showMessage("That code was not accepted.", true);
+                finishSignIn(session, next); // asked again, at most twice: the service cancels the upgrade after the third wrong code
+                return;
+            }
+            if (error != null || outcome == null || outcome.status() == LoginService.UpgradeStatus.GAVE_UP) {
                 loginService.discardPendingUpgrade();
+                if (outcome != null && outcome.status() == LoginService.UpgradeStatus.GAVE_UP) {
+                    showMessage("Too many codes were not accepted, so the upgrade was cancelled. You are signed in as before, and it will be offered again next time.", true);
+                }
                 next.accept(session);
                 return;
             }
@@ -223,9 +226,40 @@ final class LoginView {
                 askAboutWeakerSettings(rejected);
                 return;
             }
+            if (cause instanceof ApiException damaged && damaged.kind() == ApiException.Kind.SCHEME_PINS_DAMAGED) {
+                askToResetSchemePins();
+                return;
+            }
             showMessage(messageFor(cause), true);
             passwordField.requestFocus();
         }));
+    }
+
+    /**
+     * The record of which accounts moved to the newer sign-in could not be read. Nothing was sent. The old sign-in stays refused for every
+     * account until the person resets the record, which they are told weakens a protection until each account signs in again.
+     */
+    private void askToResetSchemePins() {
+        javafx.scene.control.ButtonType keep = new javafx.scene.control.ButtonType("Do Not Reset", javafx.scene.control.ButtonBar.ButtonData.CANCEL_CLOSE);
+        javafx.scene.control.ButtonType reset = new javafx.scene.control.ButtonType("Reset the Record", javafx.scene.control.ButtonBar.ButtonData.OTHER);
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.WARNING);
+        alert.initOwner(scene.getWindow());
+        alert.setTitle("Sign-In Record Damaged");
+        alert.setHeaderText("The program lost track of which accounts use the newer sign-in");
+        alert.setContentText("For your safety the program will not use the old sign-in while this record is damaged, so you cannot sign in with it. "
+                + "If you reset the record, it starts empty: every account is treated as new until it signs in again, and until then a "
+                + "server could offer the old sign-in without this program noticing. Reset it only if you trust this server.");
+        alert.getButtonTypes().setAll(keep, reset);
+        ((Button) alert.getDialogPane().lookupButton(keep)).setDefaultButton(true);
+        ((Button) alert.getDialogPane().lookupButton(reset)).setDefaultButton(false);
+        Alerts.style(alert);
+        if (alert.showAndWait().filter(b -> b == reset).isPresent()) {
+            loginService.resetSchemePins();
+            showMessage("The record was reset. Sign in again.", false);
+        } else {
+            showMessage("The old sign-in stays refused until the record is reset.", true);
+        }
+        passwordField.requestFocus();
     }
 
     /**
@@ -285,6 +319,7 @@ final class LoginView {
             case BINDING_REQUIRED -> "This server only accepts sign-ins tied to this computer's key, and no key could be used.";
             case BINDING_REJECTED -> "The server did not accept this computer's proof. Try again; if it keeps happening, check the server address.";
             case SERVER_ID_MISMATCH -> "The server named itself differently from the configured address, so nothing was sent. Check the server address.";
+            case SCHEME_PINS_DAMAGED -> "The program's record of which accounts use the newer sign-in is damaged, so the old sign-in is refused.";
             case SCHEME_DOWNGRADE -> "This account used the newer sign-in before and the server now offers only the old one, so the program refuses to sign in. Contact your administrator.";
             case INVALID_SESSION, PROTOCOL, USE_DPOP_NONCE, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED,
                  VAULT_CONFLICT, VAULT_SLOT_REQUIRED, KDF_REJECTED ->

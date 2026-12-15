@@ -30,10 +30,14 @@ import java.util.concurrent.ConcurrentHashMap;
  * unless the person asks for it explicitly ({@link #forget}).</li>
  * </ul>
  *
- * <p>A pin only goes up. The first contact with an account on a new computer has no pin, which is the same limit as the
- * password-protection settings floor: a hostile server can claim an account is still on the old login. A file that cannot
- * be read is treated as empty (and logged), so a damaged file cannot lock anyone out; it also means that case has no pin.
- * It is a plain file and does not protect against someone who can edit files on this computer.</p>
+ * <p>A pin only goes up. The first contact with an account on a new computer has no pin, which is the same limit as the password-protection
+ * settings floor: a hostile server can claim an account is still on the old login. It is a plain file and does not protect against
+ * someone who can edit files on this computer.</p>
+ *
+ * <p><b>A file that cannot be read fails closed.</b> It is not treated as empty (that would silently remove the protection for every
+ * account). The pins are marked {@linkplain #damaged() damaged}, and until the person resets them ({@link #reset}) nothing in the client
+ * uses the old login for any account: {@link #requireReadable} throws {@link ApiException.Kind#SCHEME_PINS_DAMAGED} at every place that
+ * would. A sign-in with v2 still works, and its result is kept in memory but the damaged file is not overwritten.</p>
  */
 public final class SchemePins {
 
@@ -52,6 +56,7 @@ public final class SchemePins {
     private final Map<String, State> memory = new ConcurrentHashMap<>();
     private final JsonMapper mapper = JsonMapper.builder().build();
     private boolean loaded;
+    private boolean damaged;
 
     private SchemePins(Path file, String serverUrl) {
         this.file = file;
@@ -76,6 +81,35 @@ public final class SchemePins {
         return Optional.ofNullable(memory.get(KdfPins.key(serverUrl, username)));
     }
 
+    /** @return true if the saved file exists but cannot be read, so nothing is known about any account */
+    public synchronized boolean damaged() {
+        load();
+        return damaged;
+    }
+
+    /**
+     * Called before anything that would use the old login (an auth key, a password proof, the old registration).
+     *
+     * @throws ApiException SCHEME_PINS_DAMAGED while the saved file is unreadable
+     */
+    public void requireReadable() {
+        if (damaged()) {
+            throw new ApiException(ApiException.Kind.SCHEME_PINS_DAMAGED,
+                    "The saved record of which accounts use the newer sign-in is damaged. The old sign-in is not used until it is reset.");
+        }
+    }
+
+    /**
+     * The person's explicit decision to start the record again, after it was found damaged. Every pin is gone, so every account is
+     * unpinned until it next signs in with v2. Writes a new, valid file.
+     */
+    public synchronized void reset() {
+        loaded = true;
+        damaged = false;
+        memory.clear();
+        save();
+    }
+
     /** @return true if the account has moved to v2 (pending or signed in): proofs of the password are v2 proofs */
     public boolean isV2(String username) {
         return get(username).isPresent();
@@ -83,7 +117,7 @@ public final class SchemePins {
 
     /** @return true if the old login must not be used for this account */
     public boolean forbidsV1(String username) {
-        return get(username).filter(s -> s == State.V2).isPresent();
+        return damaged() || get(username).filter(s -> s == State.V2).isPresent();
     }
 
     /** Raises the pin to at least {@code state}. A pin never goes down here. */
@@ -124,13 +158,14 @@ public final class SchemePins {
             }
         } catch (IOException | RuntimeException e) {
             memory.clear();
-            log.warn("The saved login scheme settings could not be read and are ignored: {}", e.toString());
+            damaged = true;
+            log.warn("The saved login scheme settings could not be read: {}. The old sign-in is not used until they are reset.", e.toString());
         }
     }
 
     private void save() {
-        if (file == null) {
-            return;
+        if (file == null || damaged) {
+            return; // a damaged file is replaced only by an explicit reset, never by a pin that happens to be raised
         }
         ObjectNode root = mapper.createObjectNode().put("format", 1);
         ObjectNode accounts = root.putObject("accounts");

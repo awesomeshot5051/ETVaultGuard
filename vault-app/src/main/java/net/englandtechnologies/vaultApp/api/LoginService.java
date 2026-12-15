@@ -47,6 +47,8 @@ public final class LoginService {
 
     private static final Logger log = LoggerFactory.getLogger(LoginService.class);
     static final int PENDING_MINUTES = 10;
+    /** The person is asked for the code once and re-asked at most twice: the third wrong code cancels the upgrade (the server counts each one). */
+    static final int MAX_WRONG_CODES = 3;
 
     private final ApiClient api;
     private final Executor cryptoExecutor;
@@ -64,6 +66,20 @@ public final class LoginService {
         this.cryptoExecutor = cryptoExecutor;
     }
 
+    /** The person's explicit decision to start the record of which accounts use v2 again, after it was found damaged. */
+    public void resetSchemePins() {
+        api.schemePins().reset();
+    }
+
+    private ApiException damagedPins() {
+        try {
+            api.schemePins().requireReadable();
+        } catch (ApiException e) {
+            return e;
+        }
+        return new ApiException(ApiException.Kind.SCHEME_PINS_DAMAGED, "The saved record of v2 accounts is damaged.");
+    }
+
     /** @return this computer's install key state, for the login screen to report a damaged key */
     public InstallBinding installBinding() {
         return api.binding();
@@ -78,6 +94,8 @@ public final class LoginService {
         final int kdfVersion;
         final Instant created = Instant.now();
         volatile boolean needsCode;
+        /** Wrong authenticator codes typed for this upgrade so far. */
+        int wrongCodes;
 
         Pending(String key, DerivedKeys keys, byte[] salt, KdfParameters params, int kdfVersion) {
             this.key = key;
@@ -118,7 +136,11 @@ public final class LoginService {
                 if (failure.kind() != ApiException.Kind.UNSUPPORTED) {
                     return CompletableFuture.<ApiModels.LoginStep>failedFuture(failure);
                 }
-                // The server has no v2 login. For an account that signed in with v2 before this is a downgrade: refuse.
+                // The server has no v2 login. With the record of v2 accounts unreadable, no account may go to the old login. For an
+                // account that signed in with v2 before this is a downgrade: refuse.
+                if (api.schemePins().damaged()) {
+                    return CompletableFuture.<ApiModels.LoginStep>failedFuture(damagedPins());
+                }
                 if (api.schemePins().forbidsV1(username)) {
                     return CompletableFuture.<ApiModels.LoginStep>failedFuture(new ApiException(ApiException.Kind.SCHEME_DOWNGRADE,
                             "The account signed in with v2 before and the server now offers only the old login. Nothing was sent."));
@@ -133,6 +155,11 @@ public final class LoginService {
 
     /** The old flow, unchanged: prelogin, derive, login. For a server that has no v2 login. */
     private CompletableFuture<ApiModels.LoginStep> v1(String username, char[] password) {
+        try {
+            api.schemePins().requireReadable(); // with the record of v2 accounts unreadable, no account may be sent to the old login
+        } catch (ApiException e) {
+            return CompletableFuture.failedFuture(e);
+        }
         return api.prelogin(username)
                 .thenCompose(pre -> CompletableFuture.supplyAsync(() -> derive(password, pre), cryptoExecutor)
                         .thenCompose(derived -> {
@@ -166,6 +193,10 @@ public final class LoginService {
                     }
                     ApiException failure = unwrap(error);
                     boolean refused = failure.kind() == ApiException.Kind.INVALID_CREDENTIALS;
+                    if (refused && api.schemePins().damaged()) {
+                        keys.close();
+                        return CompletableFuture.<ApiModels.LoginStep>failedFuture(damagedPins());
+                    }
                     if (!refused || api.schemePins().forbidsV1(username)) {
                         keys.close();
                         return CompletableFuture.<ApiModels.LoginStep>failedFuture(failure);
@@ -285,8 +316,10 @@ public final class LoginService {
         UPGRADED,
         /** The account has an authenticator app: ask for a fresh code and call {@link #upgradeAfterSecondFactor}. */
         NEEDS_CODE,
-        /** The code was not accepted. The keys are kept so the person can try again. */
+        /** The code was not accepted. The keys are kept so the person can try again (twice at most). */
         WRONG_CODE,
+        /** Too many wrong codes: the upgrade was cancelled and the keys wiped. The sign-in stands on the old login. */
+        GAVE_UP,
         /** There is nothing to upgrade (already on v2, or the server has no v2 login). */
         NOT_APPLICABLE,
         /** It did not work. The sign-in stands as it was; the next sign-in tries again. */
@@ -378,6 +411,12 @@ public final class LoginService {
             }
             ApiException failure = unwrap(error);
             if (failure.kind() == ApiException.Kind.INVALID_CREDENTIALS && mfaCode != null) {
+                use.wrongCodes++;
+                if (use.wrongCodes >= MAX_WRONG_CODES) {
+                    // Each wrong code counts against the account on the server. Stop before repeated codes can lock it.
+                    finish(use);
+                    return new UpgradeOutcome(UpgradeStatus.GAVE_UP, null);
+                }
                 return new UpgradeOutcome(UpgradeStatus.WRONG_CODE, null); // keys stay for another try
             }
             log.warn("The login upgrade did not complete ({}); the sign-in stands as it was.", failure.kind());

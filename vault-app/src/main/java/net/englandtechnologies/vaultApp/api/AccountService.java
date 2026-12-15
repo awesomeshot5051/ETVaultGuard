@@ -162,6 +162,11 @@ public final class AccountService {
     }
 
     private CompletableFuture<NewAccount> prepareV1(String username, String displayName, String email, char[] password) {
+        try {
+            api.schemePins().requireReadable(); // the old registration is a fallback too, and is not used while the record is unreadable
+        } catch (ApiException e) {
+            return CompletableFuture.failedFuture(e);
+        }
         return api.kdfDefaults().thenApplyAsync(defaults -> deriveV1(username, displayName, email, password, defaults), cryptoExecutor);
     }
 

@@ -32,6 +32,8 @@ public final class ReauthService {
     public CompletableFuture<PasswordProof> prove(Session session, char[] password) {
         String username = session.user().username();
         try {
+            // With the record of v2 accounts unreadable nobody knows which proof the account needs, and guessing wrong would send an auth key.
+            api.schemePins().requireReadable();
             if (api.schemePins().isV2(username)) {
                 return api.beginReauth(session.token()).thenApplyAsync(begin -> v2(session, begin, password), cryptoExecutor);
             }

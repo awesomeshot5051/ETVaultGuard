@@ -72,6 +72,7 @@ public final class PasswordService {
     public CompletableFuture<Void> changePassword(Session session, char[] current, char[] next) {
         CompletableFuture<Void> result;
         try {
+            api.schemePins().requireReadable();
             if (api.schemePins().isV2(session.user().username())) {
                 result = changeV2(session, current, next);
                 return result.whenComplete((v, error) -> {

@@ -285,6 +285,11 @@ public final class VaultService {
      */
     private CompletableFuture<net.englandtechnologies.vaultApp.api.PasswordProof> proof(Session session, Prepared prepared,
                                                                                          char[] password) {
+        try {
+            api.schemePins().requireReadable();
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
         if (api.schemePins().isV2(session.user().username())) {
             return reauth.prove(session, password);
         }

@@ -56,10 +56,35 @@ class SchemePinsAndOriginTest {
     }
 
     @Test
-    void aDamagedFileIsTreatedAsEmptyAndNeverCrashes() throws Exception {
+    void aDamagedFileFailsClosedForEveryAccountAndIsNeverOverwrittenUntilAnExplicitReset() throws Exception {
         Path file = dir.resolve("scheme-pins.json");
         Files.writeString(file, "{not json");
-        assertEquals(Optional.empty(), SchemePins.inFile(file, "https://api.example.net").get("bob"));
+        SchemePins pins = SchemePins.inFile(file, "https://api.example.net");
+
+        assertTrue(pins.damaged());
+        ApiException e = org.junit.jupiter.api.Assertions.assertThrows(ApiException.class, pins::requireReadable);
+        assertEquals(ApiException.Kind.SCHEME_PINS_DAMAGED, e.kind());
+        assertTrue(pins.forbidsV1("bob"), "no account may use the old login while nothing is known");
+        assertTrue(pins.forbidsV1("anybody-else"));
+
+        pins.raise("bob", SchemePins.State.V2); // a sign-in with v2 still works and is remembered for this run
+        assertEquals("{not json", Files.readString(file), "but the damaged file is not replaced by it");
+
+        pins.reset();
+        assertFalse(pins.damaged());
+        pins.requireReadable();
+        assertFalse(pins.forbidsV1("bob"), "a reset starts empty");
+        assertTrue(Files.readString(file).contains("\"format\""), "and writes a valid file");
+        assertFalse(SchemePins.inFile(file, "https://api.example.net").damaged());
+    }
+
+    @Test
+    void anUnreadableFileKindIsAlsoDamaged() throws Exception {
+        Path file = dir.resolve("scheme-pins.json");
+        Files.writeString(file, "{\"format\":1,\"accounts\":{\"x|bob\":\"NOT_A_STATE\"}}");
+        assertTrue(SchemePins.inFile(file, "https://api.example.net").damaged());
+        Files.delete(file);
+        assertFalse(SchemePins.inFile(file, "https://api.example.net").damaged(), "no file at all is a new computer, not damage");
     }
 
     @Test

@@ -56,6 +56,8 @@ public class ApiException extends RuntimeException {
         SERVER_ID_MISMATCH,
         /** The account has signed in with the v2 login before, and the server now offers only the old one. Nothing was sent. */
         SCHEME_DOWNGRADE,
+        /** The saved record of which accounts use the v2 login is unreadable: the old login is refused everywhere until the person resets it. */
+        SCHEME_PINS_DAMAGED,
         /** 401 use_dpop_nonce. Handled inside the client by one retry; it only reaches a caller if the retry failed too. */
         USE_DPOP_NONCE,
         /** The server answered, but not in the way the contract says (or sent unsafe parameters). */
