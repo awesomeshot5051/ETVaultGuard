@@ -197,6 +197,64 @@ public final class ApiClient {
         return post("/v2/auth/upgrade", token, body.toString()).thenApply(node -> null);
     }
 
+    /** A challenge for creating an account with this name (public). */
+    public CompletableFuture<ApiModels.RegisterBegin> beginRegistration(String username) {
+        String body = mapper.createObjectNode().put("username", username).toString();
+        return post("/v2/auth/register/begin", null, body).thenApply(this::parseRegisterBegin);
+    }
+
+    /**
+     * Creates an account that signs in with the v2 login from the start. The request carries a proof of this computer's install key
+     * when the server binds, and the signature covers that key's thumbprint.
+     *
+     * @return ACTIVE or PENDING
+     */
+    public CompletableFuture<String> registerV2(ApiModels.NewV2Account account) {
+        ObjectNode body = v2AccountBody(account);
+        if (account.email() != null) {
+            body.put("email", account.email());
+        }
+        return exec("POST", "/v2/auth/register", null, body.toString(), true).thenApply(reply -> reply.node().path("status").asString("PENDING"));
+    }
+
+    /** An administrator creates a user or an admin that signs in with the v2 login from the start. */
+    public CompletableFuture<CreatedUser> createUserV2(String token, Role role, boolean enabled, ApiModels.NewV2Account account) {
+        ObjectNode body = v2AccountBody(account).put("role", role.name()).put("status", enabled ? "ACTIVE" : "DISABLED");
+        if (account.email() != null) {
+            body.put("email", account.email());
+        }
+        return post("/v2/users", token, body.toString()).thenApply(this::parseCreatedUser);
+    }
+
+    private ObjectNode v2AccountBody(ApiModels.NewV2Account account) {
+        return mapper.createObjectNode()
+                .put("username", account.username())
+                .put("displayName", account.displayName())
+                .put("salt", b64(account.salt()))
+                .put("iterations", account.params().iterations())
+                .put("memoryKiB", account.params().memoryKiB())
+                .put("parallelism", account.params().parallelism())
+                .put("version", account.version())
+                .put("publicKey", b64(account.publicKey()))
+                .put("challenge", b64(account.challenge()))
+                .put("signature", b64(account.signature()));
+    }
+
+    private ApiModels.RegisterBegin parseRegisterBegin(JsonNode node) {
+        try {
+            if (!node.path("ok").asBoolean(false) || !"sig".equals(node.path("scheme").asString("")) || node.path("version").asInt(-1) != 1) {
+                throw new IllegalArgumentException("Unsupported login scheme.");
+            }
+            byte[] challenge = ClientKeyDerivation.decodeBase64Url(requiredText(node, "challenge"));
+            if (challenge.length != 32) {
+                throw new IllegalArgumentException("Unexpected challenge length.");
+            }
+            return new ApiModels.RegisterBegin(requiredText(node, "serverId"), requiredText(node, "username"), challenge);
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable registration challenge: " + e.getMessage(), e);
+        }
+    }
+
     private static String b64(byte[] bytes) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
     }

@@ -242,14 +242,16 @@ class ApiClientTest {
     void permissionSetCallsUseTheDocumentedPathsAndBodies() {
         stub.on("GET", "/v1/admin/access/templates", Reply.json(200, "{\"ok\":true,\"templates\":[{\"name\":\"user\",\"assigned\":false},{\"name\":\"Night Shift\",\"assigned\":false}]}"));
         stub.on("POST", "/v1/admin/access/templates", Reply.json(200, "{\"ok\":true}"));
-        stub.on("DELETE", "/v1/admin/access/templates/Night Shift", Reply.json(200, "{\"ok\":true}"));
+        stub.on("POST", "/v1/admin/access/templates/delete", Reply.json(200, "{\"ok\":true}"));
         stub.on("PUT", "/v1/admin/access/users/u1/templates", Reply.json(200, "{\"ok\":true}"));
         var api = client.admin();
         assertEquals(java.util.List.of("user", "Night Shift"), api.listTemplates("t").join().stream().map(ApiModels.TemplateRef::name).toList());
         api.createTemplate("t", "Night Shift", java.util.List.of("can.logs.view", "can.files.manage")).join();
         assertEquals("{\"name\":\"Night Shift\",\"granted\":[\"can.logs.view\",\"can.files.manage\"]}", stub.last().body());
         api.deleteTemplate("t", "Night Shift").join();
-        assertEquals("/v1/admin/access/templates/Night Shift", stub.last().path());
+        // The name is in the body, never in the address (a space would need encoding there).
+        assertEquals("/v1/admin/access/templates/delete", stub.last().path());
+        assertEquals("{\"name\":\"Night Shift\"}", stub.last().body());
         api.setUserTemplates("t", "u1", java.util.List.of("Night Shift")).join();
         assertEquals("{\"templates\":[\"Night Shift\"]}", stub.last().body());
     }
@@ -323,8 +325,8 @@ class ApiClientTest {
     @Test
     void methodsAndPathsMatchTheContract() {
         for (String[] r : new String[][]{{"GET", "/v1/admin/users"}, {"PATCH", "/v1/admin/users/u1"}, {"DELETE", "/v1/admin/users/u1"},
-                {"PUT", "/v1/admin/access/templates/user"}, {"POST", "/v1/admin/access/permissions"},
-                {"DELETE", "/v1/admin/access/permissions/reports.view"}, {"PUT", "/v1/system/policy"},
+                {"POST", "/v1/admin/access/templates/update"}, {"POST", "/v1/admin/access/permissions"},
+                {"POST", "/v1/admin/access/permissions/delete"}, {"PUT", "/v1/system/policy"},
                 {"POST", "/v1/account/messages/take"}, {"POST", "/v1/account/deletion-request"}}) {
             stub.on(r[0], r[1], Reply.json(200, "{\"ok\":true}"));
         }

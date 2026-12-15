@@ -378,4 +378,28 @@ public final class ApiModels {
             return "PasswordChangeV2[keys=redacted]";
         }
     }
+
+    /**
+     * The answer to {@code POST /v2/auth/register/begin}: the challenge the new key must sign, and the names that are inside the
+     * signed text. The salt and the cost are not here: the client chooses the salt and takes the cost from the server's defaults, as at
+     * the old registration.
+     */
+    public record RegisterBegin(String serverId, String username, byte[] challenge) {
+        @Override
+        public String toString() {
+            return "RegisterBegin[username=" + username + ", challenge=redacted]";
+        }
+    }
+
+    /**
+     * Everything the server needs to create an account on the v2 login. The password is not in here, and neither is any auth key:
+     * only the public key and a signature that proves the key is held.
+     */
+    public record NewV2Account(String username, String displayName, String email, byte[] salt, KdfParameters params, int version,
+                               byte[] publicKey, byte[] challenge, byte[] signature) {
+        @Override
+        public String toString() {
+            return "NewV2Account[username=" + username + ", keys=redacted]";
+        }
+    }
 }
