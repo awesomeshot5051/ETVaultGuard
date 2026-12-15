@@ -153,6 +153,51 @@ class DpopProofBuilderTest {
     }
 
     @Test
+    void aHostileNonceIsRefusedBeforeItCanReachTheJson() {
+        try (SigningKey key = key()) {
+            DpopProofBuilder builder = new DpopProofBuilder(key);
+            String[] hostile = {"a\"b", "a\\b", "a\nb", "a\u0000b", "a\u001fb", "a b", "a\u007fb", "a\u00e9b", "a\u2028b",
+                    "x\",\"ath\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "x\"}", "x\",\"cdg\":\"y", "{\"nonce\":\"x\"}",
+                    "a.b", "a+b", "a/b", "a=b", "A".repeat(65), ""};
+            for (String nonce : hostile) {
+                assertThrows(IllegalArgumentException.class,
+                        () -> builder.build("GET", "https://etvg.test", "/v1/health", nonce, null, null), nonce);
+            }
+            // Everything a real server nonce can be is accepted: base64url, up to 64 characters.
+            builder.build("GET", "https://etvg.test", "/v1/health", "A".repeat(64), null, null);
+            builder.build("GET", "https://etvg.test", "/v1/health", "abc-DEF_012", null, null);
+        }
+    }
+
+    @Test
+    void aHostileTokenOrBodyCannotAddAMemberBecauseOnlyItsDigestIsWritten() {
+        try (SigningKey key = key()) {
+            DpopProofBuilder builder = new DpopProofBuilder(key);
+            String token = "t\",\"cdg\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"x\":\"";
+            byte[] body = "\",\"nonce\":\"evil".getBytes(StandardCharsets.UTF_8);
+            String claims = decode(builder.build("POST", "https://etvg.test", "/v1/x", "bm9uY2U", token, body).proof().split("\\.")[1]);
+            // Exactly the members jti, htm, htu, iat, nonce, ath, cdg, once each, and nothing from the token or body in the text.
+            assertTrue(claims.matches("^\\{\"jti\":\"[A-Za-z0-9_-]{22}\",\"htm\":\"POST\",\"htu\":\"https://etvg.test/v1/x\",\"iat\":\\d+,"
+                    + "\"nonce\":\"bm9uY2U\",\"ath\":\"[A-Za-z0-9_-]{43}\",\"cdg\":\"[A-Za-z0-9_-]{43}\"\\}$"), claims);
+            assertFalse(claims.contains("evil"));
+            assertFalse(claims.contains("\"x\""));
+            assertEquals(Dpop.digestClaim(token.getBytes(StandardCharsets.US_ASCII)),
+                    Pattern.compile("\"ath\":\"([^\"]+)\"").matcher(claims).results().findFirst().orElseThrow().group(1));
+        }
+    }
+
+    @Test
+    void aHostileOriginIsRefused() {
+        try (SigningKey key = key()) {
+            DpopProofBuilder builder = new DpopProofBuilder(key);
+            for (String origin : new String[]{"https://a\"b", "https://a\\b", "https://a\nb", "https://a b", "https://a\u00e9b",
+                    "https://a.test\",\"jti\":\"x", "https://a.test/path", "https://a.test?q=1", "https://a.test#f", "https://a.test\n", "https://a.test\r\n", "https://", "https://a.test:", "https://a.test:123456", "https://user@a.test", ""}) {
+                assertThrows(IllegalArgumentException.class, () -> builder.build("GET", origin, "/v1/x", null, null, null), origin);
+            }
+        }
+    }
+
+    @Test
     void nothingSecretAppearsInToString() {
         try (SigningKey key = key()) {
             DpopProofBuilder.Built built = new DpopProofBuilder(key).build("GET", "https://etvg.test", "/v1/x", null, null, null);

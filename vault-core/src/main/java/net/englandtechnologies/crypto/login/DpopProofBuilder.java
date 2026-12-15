@@ -128,10 +128,13 @@ public final class DpopProofBuilder {
         }
     }
 
+    private static final java.util.regex.Pattern ORIGIN = java.util.regex.Pattern.compile(
+            "^https?://([A-Za-z0-9]([A-Za-z0-9.-]{0,98}[A-Za-z0-9])?|\\[[0-9A-Fa-f:.]{2,45}\\])(:[0-9]{1,5})?$");
+
+    /** Only {@code scheme://host[:port]}: no path, query, fragment, user info, space, quote, backslash or non-ASCII. */
     private static void requireOrigin(String origin) {
         Objects.requireNonNull(origin, "origin");
-        if (origin.length() > 100 || !(origin.startsWith("https://") || origin.startsWith("http://"))
-                || origin.endsWith("/") || !origin.chars().allMatch(c -> c > 0x20 && c < 0x7f && c != '"' && c != '\\')) {
+        if (origin.length() > 120 || !ORIGIN.matcher(origin).matches()) {
             throw new IllegalArgumentException("The origin must be scheme://host[:port].");
         }
     }
