@@ -86,6 +86,7 @@ public final class VaultWindow {
     private final Button unlockButton = new Button("Unlock");
     private final Button lockButton = new Button("Lock");
     private final Button changeFolder = new Button("Change Folder...");
+    private final Button recoveryButton = new Button("Recovery Key...");
     private final StackPane content = new StackPane();
     private final Label lockedMessage = new Label("The vault is locked.");
     private final PauseTransition idleTimer = new PauseTransition(IDLE_LOCK);
@@ -127,7 +128,7 @@ public final class VaultWindow {
         title.getStyleClass().add("title-label");
         Region spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        HBox top = new HBox(10, title, spacer, state, unlockButton, lockButton, changeFolder);
+        HBox top = new HBox(10, title, spacer, state, unlockButton, lockButton, recoveryButton, changeFolder);
         top.setAlignment(Pos.CENTER_LEFT);
         folderLabel.setWrapText(true);
         notice.setWrapText(true);
@@ -148,6 +149,9 @@ public final class VaultWindow {
 
         unlockButton.setOnAction(e -> unlockFlow());
         lockButton.setOnAction(e -> lockNow());
+        recoveryButton.setOnAction(e -> makeRecoveryKeyFlow());
+        recoveryButton.setVisible(false);
+        recoveryButton.setManaged(false);
         changeFolder.setOnAction(e -> changeFolderFlow());
         boolean mayMove = session.allowedActions().contains("vault_location.manage");
         changeFolder.setDisable(!mayMove);
@@ -236,13 +240,17 @@ public final class VaultWindow {
         if (store != null) {
             return;
         }
-        Optional<char[]> password = PasswordPrompt.ask(stage, "Unlock your vault.");
-        if (password.isEmpty()) {
+        Optional<UnlockPrompt.Choice> choice = UnlockPrompt.ask(stage, "Unlock your vault.");
+        if (choice.isEmpty()) {
             renderLocked();
             return;
         }
+        if (choice.get().useRecoveryKey()) {
+            recoveryUnlockFlow();
+            return;
+        }
         setBusy(true);
-        vault.unlock(session, password.get()).whenComplete((v, error) -> Platform.runLater(() -> {
+        vault.unlock(session, choice.get().password()).whenComplete((v, error) -> Platform.runLater(() -> {
             setBusy(false);
             if (error == null) {
                 afterUnlock();
@@ -251,7 +259,8 @@ public final class VaultWindow {
             renderLocked();
             Throwable cause = Messages.unwrap(error);
             if (cause instanceof VaultException ve && ve.kind() == VaultException.Kind.AUTHENTICATION_FAILED) {
-                Alerts.error(stage, "Unlock Vault", "That password did not open the vault.");
+                Alerts.error(stage, "Unlock Vault", "That password did not open the vault. If you have forgotten it, use \"Unlock\" and then "
+                        + "\"Use Recovery Key...\".");
             } else if (cause instanceof VaultException ve && ve.kind() == VaultException.Kind.UNSUPPORTED) {
                 Alerts.error(stage, "Unlock Vault", "This vault needs a newer version of the program. Update ETVaultGuard and try again.");
             } else if (cause instanceof VaultService.TooManyAttemptsException slow) {
@@ -263,6 +272,86 @@ public final class VaultWindow {
             } else {
                 Alerts.error(stage, "Unlock Vault", Messages.forAccountError(error));
             }
+        }));
+    }
+
+    /**
+     * Opens the vault with the recovery key, for a person who has forgotten the password. This opens the vault only; the account's
+     * password is not changed (that needs the old one).
+     */
+    private void recoveryUnlockFlow() {
+        javafx.scene.control.TextInputDialog dialog = new javafx.scene.control.TextInputDialog();
+        dialog.initOwner(stage);
+        dialog.setTitle("Recovery Key");
+        dialog.setHeaderText("Enter your recovery key");
+        dialog.setContentText("Recovery key:");
+        Alerts.style(dialog);
+        Optional<String> text = dialog.showAndWait().map(String::trim).filter(t -> !t.isEmpty());
+        if (text.isEmpty()) {
+            renderLocked();
+            return;
+        }
+        setBusy(true);
+        vault.unlockWithRecoveryKey(session, text.get()).whenComplete((v, error) -> Platform.runLater(() -> {
+            setBusy(false);
+            if (error == null) {
+                afterUnlock();
+                return;
+            }
+            renderLocked();
+            Throwable cause = Messages.unwrap(error);
+            if (cause instanceof VaultException ve && ve.kind() == VaultException.Kind.MALFORMED) {
+                Alerts.error(stage, "Recovery Key", ve.getMessage());
+            } else if (cause instanceof VaultException ve && ve.kind() == VaultException.Kind.AUTHENTICATION_FAILED) {
+                Alerts.error(stage, "Recovery Key", "That recovery key did not open the vault. It may be an older key that was replaced by a newer one.");
+            } else if (cause instanceof VaultException ve && ve.kind() == VaultException.Kind.UNSUPPORTED) {
+                Alerts.error(stage, "Recovery Key", "This vault has no recovery key, or needs a newer version of the program.");
+            } else if (cause instanceof VaultService.TooManyAttemptsException slow) {
+                Alerts.error(stage, "Recovery Key", "Too many wrong keys. Wait " + slow.waitSeconds() + " seconds and try again.");
+            } else if (cause instanceof VaultService.NoVaultException) {
+                setUpFlow();
+            } else if (cause instanceof VaultService.StaleVaultDataException stale) {
+                staleDataFlow(stale);
+            } else {
+                Alerts.error(stage, "Recovery Key", Messages.forAccountError(error));
+            }
+        }));
+    }
+
+    /** Makes a recovery key for the open vault, after the password is typed again, and shows it once. */
+    private void makeRecoveryKeyFlow() {
+        if (store == null) {
+            return;
+        }
+        vault.hasRecoveryKey(session).whenComplete((has, checkError) -> Platform.runLater(() -> {
+            boolean replaces = checkError == null && Boolean.TRUE.equals(has);
+            boolean go = Alerts.confirm(stage, "Recovery Key", replaces ? "Make a new recovery key?" : "Make a recovery key?",
+                    "A recovery key opens your vault if you forget your password. It is shown once and nobody, including the server, can "
+                            + "show it again. You will be asked to type part of it back to prove you have a copy.\n\n"
+                            + (replaces ? "Your current recovery key will stop working.\n\n" : "")
+                            + "Continue?");
+            if (!go) {
+                return;
+            }
+            Optional<char[]> password = PasswordPrompt.ask(stage, "Make a recovery key.");
+            if (password.isEmpty()) {
+                return;
+            }
+            setBusy(true);
+            vault.createRecoveryKey(session, password.get()).whenComplete((text, error) -> Platform.runLater(() -> {
+                setBusy(false);
+                if (error != null) {
+                    Throwable cause = Messages.unwrap(error);
+                    if (cause instanceof net.englandtechnologies.vaultApp.api.ApiException api
+                            && api.kind() == net.englandtechnologies.vaultApp.api.ApiException.Kind.INVALID_CREDENTIALS) {
+                        Alerts.error(stage, "Recovery Key", "That password was not accepted.");
+                    } else {
+                        Alerts.error(stage, "Recovery Key", Messages.forAccountError(error));
+                    }
+                    return;
+                }
+                RecoveryKeyDialog.showAndWait(stage, text);
+            }));
         }));
     }
 
@@ -526,6 +615,8 @@ public final class VaultWindow {
         unlockButton.setManaged(true);
         lockButton.setVisible(false);
         lockButton.setManaged(false);
+        recoveryButton.setVisible(false);
+        recoveryButton.setManaged(false);
         notice.setText("");
         content.getChildren().setAll(lockedMessage);
     }
@@ -536,12 +627,15 @@ public final class VaultWindow {
         unlockButton.setManaged(false);
         lockButton.setVisible(true);
         lockButton.setManaged(true);
+        recoveryButton.setVisible(true);
+        recoveryButton.setManaged(true);
         folderLabel.setText("Files are kept in: " + vault.folderFor(session));
     }
 
     private void setBusy(boolean busy) {
         unlockButton.setDisable(busy);
         lockButton.setDisable(busy);
+        recoveryButton.setDisable(busy);
         changeFolder.setDisable(busy || !session.allowedActions().contains("vault_location.manage"));
         if (busy && store == null) {
             lockedMessage.setText("Working...");

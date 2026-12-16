@@ -26,7 +26,7 @@ Plans, not promises. Order and scope can change. Shipped changes are in [CHANGEL
 - **Server-side sync** (a later paid feature). Ciphertext goes to object storage, and the API only hands out short-lived
   upload and download links, so file data never touches the API host. Needs quotas and billing. The setting
   (`vault.sync.enabled` on the server) and the `sync.available` field are wired up and switched off.
-- **Recovery slot.** A recovery key the user keeps, as one more key slot. It comes before anything that can lock a user out.
+- **Recovery slot** (built: a recovery key the user keeps, as one more key slot; see docs/CRYPTO.md section 4.1). Still missing: resetting a forgotten account password, because the recovery key opens the vault only.
 - **Device secret** (opt-in hardening). A secret kept on this computer is mixed into the key that wraps the vault key, so a
   stolen server database cannot be attacked offline without it. The slot format already has a flag for it. It needs the
   recovery slot first, and a vault with it cannot be opened on a second computer unless the secret is copied over.

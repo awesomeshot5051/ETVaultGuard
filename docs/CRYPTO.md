@@ -8,7 +8,7 @@ JavaFX, HTTP or session code, so what a reviewer must read stays small. The pass
 server 3.1.0), the client's unlock, local copy and the explorer-style vault with its encrypted folder index (sections 7 and 8).
 The v2 login's signing key, transcripts and session binding (section 11) are implemented in `vault-core` package
 `net.englandtechnologies.crypto.login` and on the server (client 12.1, API server 3.2.0).
-Not built: the recovery slot, the device secret, backups to a location the person chooses, and server-side sync.
+The recovery key and its slot are built (section 4.1). Not built: the device secret, the account secret, backups to a location the person chooses, and server-side sync.
 
 ## 1. Goals and what is trusted
 
@@ -64,11 +64,37 @@ A slot is `slotId`, `type`, `slotVersion`, `kdfFlags`, `vaultKeyVersion` and `wr
 
 - `wrapped` is `nonce (12) || ciphertext (32) || tag (16)`, 60 bytes: AES-256-GCM of the VK under the slot KEK with the slot
   AAD above.
-- `type`: `PASSWORD` (1), `RECOVERY` (2), `DEVICE` (3). Only `PASSWORD` can be opened by this version.
+- `type`: `PASSWORD` (1), `RECOVERY` (2), `DEVICE` (3). `PASSWORD` and `RECOVERY` can be opened by this version; `DEVICE` is reserved.
 - `kdfFlags` bit 0 is reserved for "a device secret is mixed into the KEK". This version refuses any slot with a non-zero flag, an
   unknown type, or a slot version other than 1, with a clear "needs a newer version" error. Nothing is guessed.
 - Password change: open the old slot, wrap the same VK for the new password (new slot id), open the new slot once as a check, and
   send it with the new password key in one request ([API.md](API.md) section 11.3).
+
+
+### 4.1 The recovery key
+
+A recovery slot holds the same VK as the password slot, wrapped under a key that is 256 random bits made on the client and shown to the
+person once. Nothing about it is derived from the password, and the server never sees it.
+
+- **Slot KEK:** `HKDF-SHA256(recoveryKey, empty salt, info "etvg-kek-recovery-v1")`, 32 bytes. There is no Argon2 step: the key has 256
+  random bits, so a slow hash would add nothing. The slot is wrapped like a password slot (AES-256-GCM, 60 bytes) with the same AAD
+  layout, where the type code is 2, so a recovery slot cannot be passed off as a password slot or the other way round. The wrap is
+  opened once before it is sent.
+- **Text form:** Crockford base32 (no I, L, O, U): 52 characters for the 32 bytes (the last carries 4 zero padding bits, which must be
+  zero, so every key has one text), then 4 check characters, in 14 groups of 4 with dashes. The check characters are the first 20 bits of
+  `SHA-256("etvg-recovery-key-check-v1" || key)`. They tell a typing mistake from a wrong key before anything is sent and are not counted
+  as a try. Reading ignores case, spaces and dashes and reads O as 0 and I and L as 1.
+- **Making one** needs the vault to be open and the password again, like any change to the slots. The new slot replaces an earlier
+  recovery slot (a new key makes the old one useless) and keeps every other slot. A password change rewraps only the password slot, so a
+  recovery slot survives it.
+- **Using one** needs a signed-in session (a passkey sign-in is enough), because the slots come from the server or from the saved copy.
+  A wrong well-formed key counts like a wrong password (the same throttle). **It opens the vault only.** The account's password is not
+  changed: changing it asks for the old one, and a reset flow for a forgotten password is not built.
+- **Independent check:** `vault-core/src/test/python/verify_recovery.py` implements the text form and the slot from this description
+  alone. It opens the slot the Java code made, and the Java tests open the slot the script made.
+- **What it does to the threat model:** a second way to open the vault exists. Whoever has the recovery key and the account's slots (the
+  database, or a copy of the saved slots file) has the vault key, whatever the password is. The key is 256 bits, so it cannot be
+  guessed; keeping it safe is the whole protection.
 
 ## 5. File container
 
@@ -242,8 +268,8 @@ PNG, because any lossy format would destroy the data. In a text, the message is 
 - **One writer at a time.** A vault folder shared by sync software between computers is not supported.
 - **Files live on this computer only.** There is no backup and no sync (backups to a location the person chooses, and an optional
   paid server-side sync, are planned). Losing the disk loses the files.
-- **No recovery yet.** A forgotten password means the files cannot be opened. A recovery slot is planned first on the
-  [roadmap](../ROADMAP.md).
+- **Recovery needs the key to exist before the password is forgotten.** Without a recovery key a forgotten password means the files
+  cannot be opened. With one, the vault opens (section 4.1), but the account's password is not reset by it.
 - **The server can** withhold or delete the slots, or return an old slot (it only opens with the old password). It cannot make a
   slot open for another account.
 - **The server's database can be searched for passwords, vault accounts included.** The stored public key (v2 login) and the key slot are

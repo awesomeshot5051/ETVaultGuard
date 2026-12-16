@@ -44,7 +44,7 @@ into every wrapping). Make the vault accept data that was changed (every layer a
   explanation and a way out if the server really was restored. **Limit:** a computer that has never seen the vault has nothing to
   compare with, and the saved copy is a plain file.
 - **Withhold or delete the key data.** Then the vault cannot be unlocked on a new computer. A computer that already has a saved
-  copy still opens it (offline unlock). There is no recovery key yet.
+  copy still opens it (offline unlock). A recovery key (if the person made one) opens the vault from the same slots.
 - **Refuse service, or log who connects and when.** Nothing in the design hides that.
 
 ## The v2 login and session binding (client 12.1, server 3.2.0)
@@ -118,12 +118,14 @@ The server never sees a password, so it **cannot check one**. That has consequen
 - A file opened in another program exists decrypted on disk for as long as it is open there. Wiping it afterwards is best effort and
   unreliable on SSDs and modern file systems. The built-in editor and the picture viewer never write plaintext to disk.
 - Hidden data (steganography) hides, it does not protect.
-- The files live on this computer only. Losing the disk loses them, and a forgotten password loses them too, until the planned
-  recovery key exists.
+- The files live on this computer only. Losing the disk loses them. A forgotten password loses them too, unless a recovery key was made
+  while the vault was open. The recovery key opens the vault only; it does not reset the account's password. **It is a second way in:**
+  anyone with the key and the slots (a copy of the database or the saved slots file) has the vault key, whatever the password. A key
+  saved as a file next to the vault protects against a forgotten password but not against someone who takes the computer.
 
 ## Planned, in order
 
-1. A recovery key, as one more key slot (the format already has room for it).
+1. ~~A recovery key, as one more key slot~~ (built, see CRYPTO.md section 4.1). Still missing: a way to reset a forgotten password.
 2. An opt-in device secret mixed into the key that wraps the vault key, so a stolen server database cannot be attacked offline
    without it. It needs the recovery key first.
 3. A user-held account secret mixed into the vault key slot, which is what would make database-only guessing infeasible (it needs the

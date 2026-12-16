@@ -27,6 +27,10 @@ with the old login.
 - A computer whose clock is more than a minute wrong cannot sign in; the program says to check the clock.
 
 ### Added
+- **A recovery key for the vault.** From the vault window ("Recovery Key..."), after typing your password, the program makes a key that opens
+  your vault if you forget the password. It is shown once, and you type its last group back to prove you have a copy. At unlock, "Use Recovery
+  Key..." opens the vault with it. A new key makes the old one stop working. **It opens the vault only: it does not reset your account
+  password.** Anyone who has the key and your key slots can open the vault, so keep it separate from this computer.
 - **Accounts that sign in with a passkey alone can move to the new sign-in.** After the passkey sign-in the program asks for the password once
   (and an authenticator code if the account has one; three tries at most; "Not Now" is allowed). Before, such accounts were never upgraded.
   A second computer also learns from the server that the account is already on the new sign-in. Needs server 3.2.0 or later.
