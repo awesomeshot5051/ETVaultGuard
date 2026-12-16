@@ -29,6 +29,14 @@ public interface InstallKeyStore {
     }
 
     /**
+     * @return a short phrase for where the key is kept, shown to the person ("a file in the program's data folder", "the system
+     * keyring"). Never says anything about the key itself.
+     */
+    default String protection() {
+        return "a file in the program's data folder";
+    }
+
+    /**
      * @return the stored key, or empty if there is none
      * @throws InstallKeyException if a key exists but is damaged, or the store cannot be read
      */

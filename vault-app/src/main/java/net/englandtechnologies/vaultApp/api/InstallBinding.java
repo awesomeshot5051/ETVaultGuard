@@ -103,6 +103,14 @@ public final class InstallBinding {
         return state;
     }
 
+    /**
+     * @return where the install key is kept, in words for the person (for example "the system keyring (libsecret)"), or empty when there
+     * is no store. Never says anything about the key itself.
+     */
+    public Optional<String> storage() {
+        return store == null ? Optional.empty() : Optional.of(store.protection());
+    }
+
     // ------------------------------------------------------------------ the damaged key
 
     /** What the person must be told before a damaged key is replaced. */

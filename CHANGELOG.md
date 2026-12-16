@@ -27,6 +27,10 @@ with the old login.
 - A computer whose clock is more than a minute wrong cannot sign in; the program says to check the clock.
 
 ### Added
+- **The key that ties your sign-ins to this computer moves into the system keyring** (Linux: the Secret Service, through libsecret) when one is
+  available. An existing key file is moved only after the key has been read back from the keyring, and is then removed; if anything fails the
+  file is kept and used, and the Security window says where the key is. It does not protect against a program running as you, and the
+  Windows and macOS keyring code has never been run.
 - **A recovery key for the vault.** From the vault window ("Recovery Key..."), after typing your password, the program makes a key that opens
   your vault if you forget the password. It is shown once, and you type its last group back to prove you have a copy. At unlock, "Use Recovery
   Key..." opens the vault with it. A new key makes the old one stop working. **It opens the vault only: it does not reset your account

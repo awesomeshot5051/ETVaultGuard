@@ -35,8 +35,9 @@ Plans, not promises. Order and scope can change. Shipped changes are in [CHANGEL
 - **A new authentication protocol based on OPAQUE (13.0).** A separate protocol alongside the v2 login, so the stretching cost belongs to the
   client. It does not protect the vault key slot (that chain stays). Design and the conditions for starting (an audited library, or an independent
   review of the 4.x line, above all) are in [docs/OPAQUE.md](docs/OPAQUE.md).
-- **Protect the install key** with the operating system's key store or a device secret (it is an unencrypted file today), and run and test the
-  Windows and macOS key-file code, which has never been run.
+- **Protect the install key** (built for the system keyring: libsecret on Linux has been run; see docs/CRYPTO.md section 11.5). Still to do: run and
+  test the Windows and macOS keyring code and the Windows and macOS key-file code, which have never been run; decide on the Flatpak permission for
+  the Secret Service; a hardware-backed, non-exportable key (TPM or Secure Enclave) was judged too much work for the gain.
 - **Make the passkey-alone sign-in harder to trick**: tie the poll token to the key that started it, and show a code on both screens.
 - **Password recovery** that does not give the server access to user data.
 - **Password reset by email.** Accounts now have an email address that can be verified; the reset itself is not built yet.

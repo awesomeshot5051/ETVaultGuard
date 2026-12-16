@@ -73,6 +73,11 @@ tasks.named('shadowJar') {
     // A signed library's signature would be wrong inside the combined jar and make the JVM refuse it.
     exclude 'META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class'
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+    // The system keyring is reached through Java's foreign function API, which Java 25 only allows for code that is granted native
+    // access. In the manifest it holds for every way the jar is started (the Linux and Flatpak launchers also pass the flag).
+    manifest {
+        attributes 'Enable-Native-Access': 'ALL-UNNAMED'
+    }
 }
 
 // Windows, Linux and the release folder (dist/<version>/).

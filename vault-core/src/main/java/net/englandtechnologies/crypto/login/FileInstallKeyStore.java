@@ -77,6 +77,24 @@ public final class FileInstallKeyStore implements InstallKeyStore {
 
     @Override
     public Optional<SigningKey> load() throws InstallKeyException {
+        Optional<byte[]> seed = loadSeed();
+        if (seed.isEmpty()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(SigningKey.fromSeed(seed.get()));
+        } finally {
+            Arrays.fill(seed.get(), (byte) 0);
+        }
+    }
+
+    /**
+     * The 32 byte seed in the file, for moving it to another store. The caller wipes it.
+     *
+     * @return the seed, or empty if there is no file
+     * @throws InstallKeyException if the file exists but is damaged
+     */
+    public Optional<byte[]> loadSeed() throws InstallKeyException {
         if (!Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
             return Optional.empty();
         }
@@ -94,9 +112,30 @@ public final class FileInstallKeyStore implements InstallKeyStore {
             if (content.length != FILE_BYTES || !Arrays.equals(Arrays.copyOf(content, MAGIC.length), MAGIC)) {
                 throw new InstallKeyException("The install key file is damaged.", true, null);
             }
-            return Optional.of(SigningKey.fromSeed(Arrays.copyOfRange(content, MAGIC.length, FILE_BYTES)));
+            return Optional.of(Arrays.copyOfRange(content, MAGIC.length, FILE_BYTES));
         } finally {
             Arrays.fill(content, (byte) 0);
+        }
+    }
+
+    /**
+     * Overwrites the file with zeros and removes it, once its key lives somewhere else. Best effort on the overwrite (a journaling or
+     * flash file system may keep old blocks); the removal is what matters.
+     *
+     * @return true if the file is gone
+     */
+    public boolean deleteFile() {
+        try {
+            if (Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                try {
+                    Files.write(file, new byte[FILE_BYTES]);
+                } catch (IOException ignored) {
+                    // Removing it is still worth doing.
+                }
+            }
+            return Files.deleteIfExists(file) || !Files.exists(file, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException e) {
+            return false;
         }
     }
 

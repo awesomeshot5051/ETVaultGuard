@@ -348,11 +348,35 @@ instances. The server remembers `(thumbprint, jti)` until `iat` plus 120 seconds
 made with a real session's key, so made-up keys cannot fill it). After a restart that memory is empty: **a captured request can be
 replayed for up to a minute.**
 
-### 11.5 The install key file
+### 11.5 The install key: keyring or file
 
-`install-key.bin` in the program's data folder, `install/` subfolder: 8 bytes `ETVGIK1\n`, then the 32 byte seed. **The seed is stored
+**Where it is kept.** The client uses the operating system's keyring when there is one fit to hold a key, and the file below when there
+is not. On Linux this is libsecret, the Secret Service, through Tentackle and Java's foreign function API; on this author's KDE machine
+the service that answers is GNOME Keyring (it owns `org.freedesktop.secrets`), not KWallet, and any service that implements that API
+would do. Tentackle's memory-only and preferences-file keyrings are refused. **Only the Linux libsecret path has been run.** The macOS
+Keychain and Windows Credential Manager paths are Tentackle's and have never been run here. The entry is one per data folder
+(`install-key-<16 hex of SHA-256 of the key file's path>`) and holds `ETVGIK1:` and the seed in base64url.
+
+- **An existing key file moves.** With nothing in the keyring and a key in the file, the seed is written to the keyring, read back and
+  compared, and only then is the file overwritten with zeros and removed. If the write fails or the read-back differs, the file is left
+  as it was and keeps being used (and the program says so). The key itself is unchanged, so sessions bound to it stay bound.
+- **A keyring that cannot be used** (no service, a refused unlock, a native error) means the file store does the work. The Security
+  window says which one is in use, so a fall back is never silent. A key in both places: if they are the same key the file is removed,
+  if they differ the keyring wins and the file is left alone.
+- **A damaged entry** (not `ETVGIK1:` and 32 bytes) is reported and left alone until the person agrees to replace it, like a damaged file.
+- **What this does and does not protect.** The key is no longer in a file that a backup, a disk image or another person's account
+  would carry, and the keyring is normally locked until the person logs in. **It does not stop malware running as the person:** on the
+  Linux Secret Service any program in the session can read an unlocked item. The key is also **not non-exportable**: it is a seed the
+  program reads into memory to sign. A key held in a TPM or Secure Enclave would be, and is not built (it was judged too much work for
+  the gain).
+- **Flatpak:** the sandbox in `packaging/linux/flatpak` has no permission to talk to `org.freedesktop.secrets`, so inside it the keyring
+  is not reachable and the file is used (visibly). That manifest has never been built, and also grants the whole home folder.
+- **Native access:** the keyring calls need Java's native access. The Linux launchers pass `--enable-native-access=ALL-UNNAMED`, and the
+  fat jar's manifest carries `Enable-Native-Access: ALL-UNNAMED` for every launcher (not verified by starting the jar that way).
+
+**The file** (used when there is no keyring, and read once to move a key out of it): `install-key.bin` in the program's data folder, `install/` subfolder: 8 bytes `ETVGIK1\n`, then the 32 byte seed. **The seed is stored
 unencrypted. A stolen key file is a stolen binding;** the key protects a stolen session token, not malware as the user or a copy of the
-user's files. No keyring or device secret protects it yet, and nothing here should be read as claiming that. On POSIX systems the folder
+user's files. The file is not protected by any device secret, and nothing here should be read as claiming that. On POSIX systems the folder
 is 0700 and the file 0600 (created empty with that mode, then written, then moved into place); a file others can read is tightened before
 use or refused. On Windows the file's access control list is replaced by one entry for the owner. **That Windows code, and anything
 on macOS, was written from the API documentation and has never been run.** If no file system rule can restrict the file the key is not

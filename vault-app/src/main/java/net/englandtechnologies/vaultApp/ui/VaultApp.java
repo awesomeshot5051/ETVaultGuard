@@ -56,7 +56,7 @@ public final class VaultApp extends Application {
             // The install key ties sign-ins to this computer (a damaged key is reported by the login screen, which asks
             // before replacing it). The scheme pins stop an account that signed in with v2 from being pushed back to v1.
             ApiClient api = new ApiClient(config, guard,
-                    net.englandtechnologies.vaultApp.api.InstallBinding.open(new net.englandtechnologies.crypto.login.FileInstallKeyStore(
+                    net.englandtechnologies.vaultApp.api.InstallBinding.open(net.englandtechnologies.vaultApp.keystore.InstallKeyStores.forApp(
                             net.englandtechnologies.utilities.AppDirectories.root().resolve("install"))),
                     net.englandtechnologies.vaultApp.api.SchemePins.inFile(
                             net.englandtechnologies.utilities.AppDirectories.root().resolve("scheme-pins.json"), config.serverUrl()));

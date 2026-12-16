@@ -56,9 +56,11 @@ What changed, and what did not:
   The old login (`/v1/auth/login`) is unchanged and still replayable for every account that has not moved to v2, until the operator turns
   it off. There is no cutoff date.
 - **A stolen session token needs the install key.** A bound session is refused under `Bearer`, and every request needs a fresh proof from
-  that key, bound to the method, the address, the token and the body. **The install key is a file on the computer, unencrypted.**
-  Whoever can read it has the binding. It does not protect against malware running as the user or a copy of the user's files, and there
-  is no keyring or device secret yet.
+  that key, bound to the method, the address, the token and the body. **The install key is kept in the system keyring when there is one
+  (Linux libsecret has been run; Windows and macOS have not), otherwise in an unencrypted file** (CRYPTO.md section 11.5); the Security
+  window says which. Whoever can read the file has the binding. The keyring keeps it out of backups and copies of the user's files, but
+  **it does not protect against malware running as the user**, which can ask the keyring for it, and the key is not hardware-backed or
+  non-exportable.
 - **A proxy that terminates TLS (the Cloudflare tunnel) still reads every request and response**, and can drop or delay them. Binding
   stops it reusing what it saw, not reading it. It also sees the public key at registration, upgrade and password change.
 - **The database is still a guessing target.** The stored public key and, for a vault account, the key slot let a thief of the database

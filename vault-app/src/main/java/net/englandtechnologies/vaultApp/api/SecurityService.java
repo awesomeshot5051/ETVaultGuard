@@ -32,6 +32,15 @@ public final class SecurityService {
         this.reauthService = new ReauthService(api, cryptoExecutor);
     }
 
+    // ---------------------------------------------------------------- this computer
+
+    /**
+     * @return where this computer's install key is kept, in words for the person, or empty if sign-ins are not tied to a key here
+     */
+    public java.util.Optional<String> installKeyStorage() {
+        return api.binding().storage();
+    }
+
     // ---------------------------------------------------------------- reading
 
     public CompletableFuture<SecurityStatus> status(Session session) {
