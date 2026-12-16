@@ -1,13 +1,12 @@
 package net.englandtechnologies.vaultApp.api;
 
-import net.englandtechnologies.crypto.ClientKeyDerivation;
-import net.englandtechnologies.crypto.DerivedKeys;
 import net.englandtechnologies.vaultApp.api.ApiModels.Ceremony;
 import net.englandtechnologies.vaultApp.api.ApiModels.PasskeyInfo;
 import net.englandtechnologies.vaultApp.api.ApiModels.PasskeyProgress;
 import net.englandtechnologies.vaultApp.api.ApiModels.SecurityStatus;
 import net.englandtechnologies.vaultApp.api.ApiModels.TotpSetup;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,11 +25,20 @@ import java.util.concurrent.Executor;
 public final class SecurityService {
 
     private final ApiClient api;
-    private final Executor cryptoExecutor;
+    private final ReauthService reauthService;
 
     public SecurityService(ApiClient api, Executor cryptoExecutor) {
         this.api = api;
-        this.cryptoExecutor = cryptoExecutor;
+        this.reauthService = new ReauthService(api, cryptoExecutor);
+    }
+
+    // ---------------------------------------------------------------- this computer
+
+    /**
+     * @return where this computer's install key is kept, in words for the person, or empty if sign-ins are not tied to a key here
+     */
+    public java.util.Optional<String> installKeyStorage() {
+        return api.binding().storage();
     }
 
     // ---------------------------------------------------------------- reading
@@ -47,7 +55,7 @@ public final class SecurityService {
                     node.path("totpEnabled").asBoolean(false), node.path("recoveryCodesLeft").asInt(0),
                     node.path("passkeysAvailable").asBoolean(false), Collections.unmodifiableList(keys),
                     node.path("mfaRequired").asBoolean(false), node.path("passkeyLogin").asBoolean(false),
-                    node.path("passkeyLoginAllowed").asBoolean(false));
+                    node.path("passkeyLoginAllowed").asBoolean(false), node.path("loginScheme").asString(""));
         });
     }
 
@@ -57,7 +65,7 @@ public final class SecurityService {
      * Creates a secret for an authenticator app. It is not active until {@link #confirmTotp} succeeds.
      */
     public CompletableFuture<TotpSetup> beginTotp(Session session, char[] password) {
-        return withKey(session, password, key -> post(session, "/v1/account/mfa/totp/begin", reauth(key))
+        return withProof(session, password, proof -> post(session, "/v1/account/mfa/totp/begin", reauth(proof))
                 .thenApply(node -> new TotpSetup(requiredText(node, "secret"), requiredText(node, "uri"))));
     }
 
@@ -70,19 +78,21 @@ public final class SecurityService {
     }
 
     public CompletableFuture<Void> disableTotp(Session session, char[] password) {
-        return withKey(session, password, key -> post(session, "/v1/account/mfa/totp/disable", reauth(key)).thenApply(n -> null));
+        return withProof(session, password, proof -> post(session, "/v1/account/mfa/totp/disable", reauth(proof)).thenApply(n -> null));
     }
 
     public CompletableFuture<List<String>> newRecoveryCodes(Session session, char[] password) {
-        return withKey(session, password, key -> post(session, "/v1/account/mfa/recovery-codes", reauth(key))
+        return withProof(session, password, proof -> post(session, "/v1/account/mfa/recovery-codes", reauth(proof))
                 .thenApply(SecurityService::codes));
     }
 
     // ---------------------------------------------------------------- passkeys
 
     public CompletableFuture<Ceremony> beginPasskey(Session session, char[] password, String name) {
-        return withKey(session, password, key -> {
-            String body = api.mapper().createObjectNode().put("currentAuthKey", key).put("name", name).toString();
+        return withProof(session, password, proof -> {
+            ObjectNode node = api.mapper().createObjectNode().put("name", name);
+            proof.addTo(node);
+            String body = node.toString();
             return api.call("POST", "/v1/account/mfa/passkeys/begin", session.token(), body).thenApply(api::parseCeremony);
         });
     }
@@ -94,17 +104,21 @@ public final class SecurityService {
     }
 
     public CompletableFuture<Void> deletePasskey(Session session, String passkeyId, char[] password) {
-        return withKey(session, password, key -> api.call("POST",
-                "/v1/account/mfa/passkeys/" + java.net.URLEncoder.encode(passkeyId, java.nio.charset.StandardCharsets.UTF_8) + "/delete",
-                session.token(), reauth(key)).thenApply(n -> null));
+        // The proof names the exact path, so an id that would need percent-encoding is refused rather than encoded.
+        // Passkey ids are UUIDs, which never need it.
+        return withProof(session, password, proof -> api.call("POST",
+                "/v1/account/mfa/passkeys/" + passkeyId + "/delete",
+                session.token(), reauth(proof)).thenApply(n -> null));
     }
 
     /**
      * Sign in with a passkey instead of the password (or go back to the password).
      */
     public CompletableFuture<Void> setPasswordless(Session session, char[] password, boolean enabled) {
-        return withKey(session, password, key -> {
-            String body = api.mapper().createObjectNode().put("currentAuthKey", key).put("enabled", enabled).toString();
+        return withProof(session, password, proof -> {
+            ObjectNode node = api.mapper().createObjectNode().put("enabled", enabled);
+            proof.addTo(node);
+            String body = node.toString();
             return api.call("POST", "/v1/account/mfa/passwordless", session.token(), body).thenApply(n -> null);
         });
     }
@@ -112,8 +126,10 @@ public final class SecurityService {
     // ---------------------------------------------------------------- email
 
     public CompletableFuture<Void> changeEmail(Session session, char[] password, String email) {
-        return withKey(session, password, key -> {
-            String body = api.mapper().createObjectNode().put("currentAuthKey", key).put("email", email).toString();
+        return withProof(session, password, proof -> {
+            ObjectNode node = api.mapper().createObjectNode().put("email", email);
+            proof.addTo(node);
+            String body = node.toString();
             return api.call("POST", "/v1/account/email/change", session.token(), body).thenApply(n -> null);
         });
     }
@@ -133,26 +149,20 @@ public final class SecurityService {
         return api.call("POST", path, session.token(), body);
     }
 
-    private String reauth(String key) {
-        return api.mapper().createObjectNode().put("currentAuthKey", key).toString();
+    private String reauth(PasswordProof proof) {
+        ObjectNode body = api.mapper().createObjectNode();
+        proof.addTo(body);
+        return body.toString();
     }
 
     /**
-     * Derives the auth key for the current password, runs the call with it, and wipes the password.
+     * Proves the password in the form the account's scheme needs, runs the call with that proof, and wipes the password.
      */
-    private <T> CompletableFuture<T> withKey(Session session, char[] password,
-                                             java.util.function.Function<String, CompletableFuture<T>> call) {
+    private <T> CompletableFuture<T> withProof(Session session, char[] password,
+                                               java.util.function.Function<PasswordProof, CompletableFuture<T>> call) {
         CompletableFuture<T> result;
         try {
-            result = api.prelogin(session.user().username())
-                    .thenApplyAsync(pre -> {
-                        try (DerivedKeys keys = ClientKeyDerivation.derive(password, pre.salt(), pre.params())) {
-                            return keys.authKeyText();
-                        } catch (IllegalArgumentException | IllegalStateException e) {
-                            throw new ApiException(ApiException.Kind.PROTOCOL, "Key derivation failed.", e);
-                        }
-                    }, cryptoExecutor)
-                    .thenCompose(call);
+            result = reauthService.prove(session, password).thenCompose(call);
         } catch (RuntimeException e) {
             result = CompletableFuture.failedFuture(e);
         }

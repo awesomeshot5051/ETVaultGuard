@@ -187,22 +187,74 @@ class KdfGuardTest {
     }
 
     @Test
-    void aMissingOrDamagedPinFileFallsBackToTheFloorAlone() throws IOException {
+    void aMissingPinFileIsANewComputerNotDamage() {
+        assertFalse(new KdfPins(pinFile).damaged());
         assertTrue(new KdfPins(pinFile).get(KdfPins.key(SERVER, "bob")).isEmpty());
-        Files.writeString(pinFile, "{ not json at all");
         assertDoesNotThrow(() -> guard.checkPrelogin("bob", pre(3, 65536, 4, 1)));
-        refused(() -> guard.checkPrelogin("bob", pre(1, 8192, 1, 1)), KdfRejectedException.Reason.BELOW_FLOOR);
-        // and it can be written again over the damage
-        guard.remember("bob", new KdfParameters(4, 131072, 4), 1);
-        refused(() -> guard.checkPrelogin("bob", pre(3, 65536, 4, 1)), KdfRejectedException.Reason.WEAKER_THAN_PINNED);
     }
 
     @Test
-    void aPinWithImpossibleNumbersIsIgnoredNotTrusted() throws IOException {
+    void aDamagedPinFileFailsClosedForEveryAccountAndIsNeverOverwrittenUntilAnExplicitReset() throws IOException {
+        guard.remember("bob", new KdfParameters(4, 131072, 4), 1);
+        Files.writeString(pinFile, "{ not json at all");
+        KdfGuard damaged = new KdfGuard(KdfPolicy.PRODUCTION, new KdfPins(pinFile), SERVER);
+        assertTrue(damaged.pinsDamaged());
+        // every account, pinned before or not, and every check that reads a pin: nothing is derived
+        for (String name : new String[]{"bob", "carol"}) {
+            assertEquals(ApiException.Kind.KDF_PINS_DAMAGED,
+                    assertThrows(ApiException.class, () -> damaged.checkPrelogin(name, pre(3, 65536, 4, 1))).kind());
+            assertEquals(ApiException.Kind.KDF_PINS_DAMAGED,
+                    assertThrows(ApiException.class, () -> damaged.checkNewPassword(name, defaults(3, 65536, 4))).kind());
+        }
+        // something that is proven later is kept for this run, but the damaged file is not replaced by it
+        damaged.remember("carol", new KdfParameters(3, 65536, 4), 1);
+        assertEquals("{ not json at all", Files.readString(pinFile));
+        // the explicit reset starts a valid, empty record and the guard works again, with only the floor for old accounts
+        damaged.resetPins();
+        assertFalse(damaged.pinsDamaged());
+        assertDoesNotThrow(() -> damaged.checkPrelogin("bob", pre(3, 65536, 4, 1)));
+        refused(() -> damaged.checkPrelogin("bob", pre(1, 8192, 1, 1)), KdfRejectedException.Reason.BELOW_FLOOR);
+        assertFalse(new KdfPins(pinFile).damaged(), "the file written by the reset is valid");
+        damaged.remember("bob", new KdfParameters(4, 131072, 4), 1);
+        refused(() -> new KdfGuard(KdfPolicy.PRODUCTION, new KdfPins(pinFile), SERVER).checkPrelogin("bob", pre(3, 65536, 4, 1)),
+                KdfRejectedException.Reason.WEAKER_THAN_PINNED);
+    }
+
+    @Test
+    void anEmptyOrCutShortOrWrongShapedFileIsDamagedToo() throws IOException {
+        String bob = KdfPins.key(SERVER, "bob");
+        String[] bad = {
+                "",                                   // truncated to nothing: reads as "no content", not as an error
+                "   \n",
+                "{}",                                  // valid JSON, not a pin file
+                "[]",
+                "{\"format\":1}",                      // no pins object
+                "{\"format\":2,\"pins\":{}}",          // a format this program does not know
+                "{\"format\":1,\"pins\":[]}",
+                "{\"format\":1,\"pins\":{\"" + bob + "\":{\"iterations\":3}}}",   // a pin with missing numbers
+                "{\"format\":1,\"pins\":{\"" + bob + "\":{\"iterations\":\"3\",\"memoryKiB\":65536,\"parallelism\":4,\"version\":1}}}",
+                "{\"format\":1,\"pins\":{\"" + bob + "\":{\"iterations\":3,\"memoryKiB\":65536,\"parallelism\":4,\"version\":1}}",   // cut short
+        };
+        for (String content : bad) {
+            Files.writeString(pinFile, content);
+            assertTrue(new KdfPins(pinFile).damaged(), "should be damaged: " + content);
+        }
+    }
+
+    @Test
+    void aPinWithImpossibleNumbersMakesTheFileDamagedNotSilentlyIgnored() throws IOException {
         Files.writeString(pinFile, "{\"format\":1,\"pins\":{\"" + KdfPins.key(SERVER, "bob")
                 + "\":{\"iterations\":99999,\"memoryKiB\":1,\"parallelism\":0,\"version\":1}}}");
-        assertTrue(new KdfPins(pinFile).get(KdfPins.key(SERVER, "bob")).isEmpty());
-        assertDoesNotThrow(() -> guard.checkPrelogin("bob", pre(3, 65536, 4, 1)));
+        KdfPins pins = new KdfPins(pinFile);
+        assertTrue(pins.damaged());
+        assertTrue(pins.get(KdfPins.key(SERVER, "bob")).isEmpty(), "and nothing from it is trusted");
+        assertEquals(ApiException.Kind.KDF_PINS_DAMAGED, assertThrows(ApiException.class, pins::requireReadable).kind());
+    }
+
+    @Test
+    void aDamagedFileDoesNotBlockAGuardThatKeepsNoPins() throws IOException {
+        Files.writeString(pinFile, "garbage");
+        assertDoesNotThrow(() -> new KdfGuard(KdfPolicy.PRODUCTION, null, SERVER).checkPrelogin("bob", pre(3, 65536, 4, 1)));
     }
 
     @Test

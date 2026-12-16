@@ -42,9 +42,18 @@ public final class VaultApi {
      */
     public CompletableFuture<VaultSlots> replace(String token, String currentAuthKeyText, int expectedRevision,
                                                  List<KeySlot> slots) {
+        return replace(token, PasswordProof.v1(currentAuthKeyText), expectedRevision, slots);
+    }
+
+    /**
+     * @param proof the proof of the current password in the form the account's scheme needs
+     */
+    public CompletableFuture<VaultSlots> replace(String token, PasswordProof proof, int expectedRevision,
+                                                 List<KeySlot> slots) {
         ObjectMapper mapper = api.mapper();
-        ObjectNode body = mapper.createObjectNode().put("currentAuthKey", currentAuthKeyText)
-                .put("expectedRevision", expectedRevision);
+        ObjectNode body = mapper.createObjectNode();
+        proof.addTo(body);
+        body.put("expectedRevision", expectedRevision);
         ArrayNode array = body.putArray("slots");
         for (KeySlot slot : slots) {
             array.add(slotToJson(mapper, slot));

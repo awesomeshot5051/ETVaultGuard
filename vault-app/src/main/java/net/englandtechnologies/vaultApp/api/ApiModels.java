@@ -291,10 +291,11 @@ public final class ApiModels {
      * @param email             the address on the account, or null
      * @param emailAvailable    the server can send the verification code
      * @param passkeysAvailable the server is set up for passkeys
+     * @param loginScheme       {@code V1}, {@code V2_PENDING} or {@code V2}, or "" from a server that does not say
      */
     public record SecurityStatus(String email, boolean emailVerified, boolean emailAvailable, boolean totpEnabled,
                                  int recoveryCodesLeft, boolean passkeysAvailable, List<PasskeyInfo> passkeys,
-                                 boolean mfaRequired, boolean passkeyLogin, boolean passkeyLoginAllowed) {
+                                 boolean mfaRequired, boolean passkeyLogin, boolean passkeyLoginAllowed, String loginScheme) {
         public boolean hasSecondFactor() {
             return totpEnabled || !passkeys.isEmpty();
         }
@@ -312,8 +313,17 @@ public final class ApiModels {
     /**
      * A passkey-only sign-in that was started by the app. The poll token stays in the app; the browser, which
      * only knows the address in {@code ceremony}, cannot collect the session.
+     *
+     * @param userCode eight characters the app shows and the person must type in the browser to approve the sign-in, or null if the
+     *                 server did not send one (an older server that does not ask for it)
      */
-    public record PasswordlessStart(Ceremony ceremony, String pollToken) {
+    public record PasswordlessStart(Ceremony ceremony, String pollToken, String userCode) {
+
+        /** The code as it is shown, in two groups of four: {@code ABCD-EFGH}. Empty when there is none. */
+        public String displayCode() {
+            return userCode == null ? "" : userCode.substring(0, 4) + "-" + userCode.substring(4);
+        }
+
         @Override
         public String toString() {
             return "PasswordlessStart[redacted]";
@@ -327,6 +337,70 @@ public final class ApiModels {
         @Override
         public String toString() {
             return "TotpSetup[redacted]";
+        }
+    }
+
+    /**
+     * The answer to {@code POST /v2/auth/begin}, {@code /v2/auth/reauth/begin} and {@code /v2/auth/upgrade/begin}: what the
+     * client needs to derive its key and sign. Every field was checked for shape before this exists; the server id and the
+     * password-protection settings are checked by the caller before anything is derived or signed.
+     *
+     * @param serverId   the server's own name, which is inside the signed text and must equal the host of the configured address
+     * @param username   the canonical username, which is inside the signed text
+     * @param challenge  32 bytes, good once
+     * @param salt       16 bytes
+     * @param params     the account's Argon2 settings
+     * @param kdfVersion the parameter set version
+     */
+    public record V2Begin(String serverId, int protocolVersion, String scheme, String username, byte[] challenge,
+                          byte[] salt, KdfParameters params, int kdfVersion) {
+        @Override
+        public String toString() {
+            return "V2Begin[username=" + username + ", challenge=redacted]";
+        }
+    }
+
+    /**
+     * A password change for an account on the v2 login: no auth key travels. The old password is proved by a signature over a
+     * fresh challenge, and the new password's key is registered together with its own signature over the same challenge.
+     *
+     * @param reauthChallenge   the challenge from {@code /v2/auth/reauth/begin}
+     * @param reauthSignature   the old login key's signature over the {@code etvg-reauth-v2} transcript
+     * @param newPublicKey      the Ed25519 key derived from the new password and the new salt
+     * @param newKeySignature   that key's signature over the {@code etvg-register-v2} transcript (same challenge, new salt, new cost)
+     * @param expectedRevision  the revision of the vault key slots that were read, or null without a vault
+     * @param vaultSlot         the new PASSWORD key slot, or null without a vault
+     */
+    public record PasswordChangeV2(byte[] reauthChallenge, byte[] reauthSignature, byte[] newPublicKey, byte[] newKeySignature,
+                                   byte[] newSalt, KdfParameters params, int version, Integer expectedRevision,
+                                   net.englandtechnologies.crypto.vault.KeySlot vaultSlot) {
+        @Override
+        public String toString() {
+            return "PasswordChangeV2[keys=redacted]";
+        }
+    }
+
+    /**
+     * The answer to {@code POST /v2/auth/register/begin}: the challenge the new key must sign, and the names that are inside the
+     * signed text. The salt and the cost are not here: the client chooses the salt and takes the cost from the server's defaults, as at
+     * the old registration.
+     */
+    public record RegisterBegin(String serverId, String username, byte[] challenge) {
+        @Override
+        public String toString() {
+            return "RegisterBegin[username=" + username + ", challenge=redacted]";
+        }
+    }
+
+    /**
+     * Everything the server needs to create an account on the v2 login. The password is not in here, and neither is any auth key:
+     * only the public key and a signature that proves the key is held.
+     */
+    public record NewV2Account(String username, String displayName, String email, byte[] salt, KdfParameters params, int version,
+                               byte[] publicKey, byte[] challenge, byte[] signature) {
+        @Override
+        public String toString() {
+            return "NewV2Account[username=" + username + ", keys=redacted]";
         }
     }
 }

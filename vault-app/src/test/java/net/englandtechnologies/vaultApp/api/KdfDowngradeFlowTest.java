@@ -119,6 +119,30 @@ class KdfDowngradeFlowTest {
     }
 
     @Test
+    void aDamagedPinFileRefusesTheSignInBeforeAnyKeyIsDerivedUntilTheRecordIsReset() throws Exception {
+        pins.put(KdfPins.key(stub.url(), "bob"), new KdfPins.Pin(4, 131072, 4, 1));
+        java.nio.file.Files.writeString(dir.resolve("kdf-pins.json"), "{ cut short");
+        KdfPins damagedPins = new KdfPins(dir.resolve("kdf-pins.json"));
+        ApiClient damagedClient = new ApiClient(AppConfig.of(stub.url(), Duration.ofSeconds(10), Duration.ofSeconds(10), stub.certificate()),
+                new KdfGuard(FLOOR, damagedPins, stub.url()));
+        LoginService service = new LoginService(damagedClient, crypto);
+        stub.on("POST", "/v1/auth/prelogin", Reply.json(200, prelogin(2, 16384, 1)));  // weaker than the pin that was lost
+        stub.on("POST", "/v1/auth/login", Reply.json(200, LOGIN_OK));
+        char[] password = "correct horse battery staple".toCharArray();
+
+        CompletionException e = assertThrows(CompletionException.class, () -> service.login("bob", password).join());
+
+        assertEquals(Kind.KDF_PINS_DAMAGED, assertInstanceOf(ApiException.class, e.getCause()).kind());
+        assertEquals(0, requestsTo("/v1/auth/login"), "nothing derived from the password was sent");
+        assertTrue(allZero(password));
+        assertEquals("{ cut short", java.nio.file.Files.readString(dir.resolve("kdf-pins.json")), "the damaged file is kept as it was");
+
+        service.resetKdfPins();
+        service.login("bob", "correct horse battery staple".toCharArray()).join();
+        assertEquals(1, requestsTo("/v1/auth/login"), "after the explicit reset the sign-in goes through, checked against the floor");
+    }
+
+    @Test
     void anUnknownSchemeIsRefusedBeforeAnyKeyIsDerived() {
         stub.on("POST", "/v1/auth/prelogin", Reply.json(200, prelogin(3, 65536, 4).replace("\"version\":1", "\"version\":2")));
         stub.on("POST", "/v1/auth/login", Reply.json(200, LOGIN_OK));

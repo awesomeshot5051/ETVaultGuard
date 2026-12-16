@@ -6,7 +6,9 @@ JavaFX, HTTP or session code, so what a reviewer must read stays small. The pass
 
 **Status.** Implemented and tested: the core (sections 1 to 6), the server's slot endpoints ([API.md](API.md) section 11, API
 server 3.1.0), the client's unlock, local copy and the explorer-style vault with its encrypted folder index (sections 7 and 8).
-Not built: the recovery slot, the device secret, backups to a location the person chooses, and server-side sync.
+The v2 login's signing key, transcripts and session binding (section 11) are implemented in `vault-core` package
+`net.englandtechnologies.crypto.login` and on the server (client 12.1, API server 3.2.0).
+The recovery key and its slot are built (section 4.1). Not built: the device secret, the account secret, backups to a location the person chooses, and server-side sync.
 
 ## 1. Goals and what is trusted
 
@@ -23,6 +25,7 @@ Not built: the recovery slot, the device secret, backups to a location the perso
 | `master` | Argon2id over the NFKC-normalized password, the account's 16 byte salt and the server's cost | memory, wiped at once |
 | `authKey` | HKDF-SHA256 of `master`, info `etvg-auth-v1` | sent to the server (hashed again there) |
 | `encKey` | HKDF-SHA256 of `master`, info `etvg-enc-v1` | memory, wiped after the slot is opened or made |
+| `signSeed` | HKDF-SHA256 of `master`, info `etvg-sign-v2`, the seed of the v2 login's Ed25519 key (section 11) | memory, wiped after signing; only the public key goes to the server |
 | slot KEK | HKDF-SHA256 of `encKey`, empty salt, info `etvg-kek-password-v1`, 32 bytes | memory, wiped |
 | vault key (VK) | 32 random bytes, `SecureRandom` | wrapped in key slots; plaintext in memory only while unlocked |
 | data key (DEK) | 32 random bytes per file | wrapped under the VK in the file header |
@@ -61,11 +64,37 @@ A slot is `slotId`, `type`, `slotVersion`, `kdfFlags`, `vaultKeyVersion` and `wr
 
 - `wrapped` is `nonce (12) || ciphertext (32) || tag (16)`, 60 bytes: AES-256-GCM of the VK under the slot KEK with the slot
   AAD above.
-- `type`: `PASSWORD` (1), `RECOVERY` (2), `DEVICE` (3). Only `PASSWORD` can be opened by this version.
+- `type`: `PASSWORD` (1), `RECOVERY` (2), `DEVICE` (3). `PASSWORD` and `RECOVERY` can be opened by this version; `DEVICE` is reserved.
 - `kdfFlags` bit 0 is reserved for "a device secret is mixed into the KEK". This version refuses any slot with a non-zero flag, an
   unknown type, or a slot version other than 1, with a clear "needs a newer version" error. Nothing is guessed.
 - Password change: open the old slot, wrap the same VK for the new password (new slot id), open the new slot once as a check, and
   send it with the new password key in one request ([API.md](API.md) section 11.3).
+
+
+### 4.1 The recovery key
+
+A recovery slot holds the same VK as the password slot, wrapped under a key that is 256 random bits made on the client and shown to the
+person once. Nothing about it is derived from the password, and the server never sees it.
+
+- **Slot KEK:** `HKDF-SHA256(recoveryKey, empty salt, info "etvg-kek-recovery-v1")`, 32 bytes. There is no Argon2 step: the key has 256
+  random bits, so a slow hash would add nothing. The slot is wrapped like a password slot (AES-256-GCM, 60 bytes) with the same AAD
+  layout, where the type code is 2, so a recovery slot cannot be passed off as a password slot or the other way round. The wrap is
+  opened once before it is sent.
+- **Text form:** Crockford base32 (no I, L, O, U): 52 characters for the 32 bytes (the last carries 4 zero padding bits, which must be
+  zero, so every key has one text), then 4 check characters, in 14 groups of 4 with dashes. The check characters are the first 20 bits of
+  `SHA-256("etvg-recovery-key-check-v1" || key)`. They tell a typing mistake from a wrong key before anything is sent and are not counted
+  as a try. Reading ignores case, spaces and dashes and reads O as 0 and I and L as 1.
+- **Making one** needs the vault to be open and the password again, like any change to the slots. The new slot replaces an earlier
+  recovery slot (a new key makes the old one useless) and keeps every other slot. A password change rewraps only the password slot, so a
+  recovery slot survives it.
+- **Using one** needs a signed-in session (a passkey sign-in is enough), because the slots come from the server or from the saved copy.
+  A wrong well-formed key counts like a wrong password (the same throttle). **It opens the vault only.** The account's password is not
+  changed: changing it asks for the old one, and a reset flow for a forgotten password is not built.
+- **Independent check:** `vault-core/src/test/python/verify_recovery.py` implements the text form and the slot from this description
+  alone. It opens the slot the Java code made, and the Java tests open the slot the script made.
+- **What it does to the threat model:** a second way to open the vault exists. Whoever has the recovery key and the account's slots (the
+  database, or a copy of the saved slots file) has the vault key, whatever the password is. The key is 256 bits, so it cannot be
+  guessed; keeping it safe is the whole protection.
 
 ## 5. File container
 
@@ -123,7 +152,8 @@ The `.etvg` format. Numbers are big endian.
   password.
 - **What the server says is checked before it is used.** Before a key is derived, the settings the server returns must be at or above
   the client's floor (3 passes, 64 MiB), of a known version, and not weaker than this computer last saw for the account (pinned in
-  `kdf-pins.json`, per server and account, updated only after something proved the settings were real). A refusal happens before
+  `kdf-pins.json`, per server and account, updated only after something proved the settings were real; a file that cannot be read stops
+  every sign-in and password change until the person resets it, instead of being treated as empty). A refusal happens before
   anything is derived, so nothing is sent. The vault key data is compared with the copy saved here: a lower revision, or different
   data under the same revision, is refused. See [THREAT_MODEL.md](THREAT_MODEL.md). Not done on purpose: putting the settings into the
   slot's associated data (Argon2's output already depends on every setting, so a wrong one cannot open the slot) and a MAC over the
@@ -238,10 +268,14 @@ PNG, because any lossy format would destroy the data. In a text, the message is 
 - **One writer at a time.** A vault folder shared by sync software between computers is not supported.
 - **Files live on this computer only.** There is no backup and no sync (backups to a location the person chooses, and an optional
   paid server-side sync, are planned). Losing the disk loses the files.
-- **No recovery yet.** A forgotten password means the files cannot be opened. A recovery slot is planned first on the
-  [roadmap](../ROADMAP.md).
+- **Recovery needs the key to exist before the password is forgotten.** Without a recovery key a forgotten password means the files
+  cannot be opened. With one, the vault opens (section 4.1), but the account's password is not reset by it.
 - **The server can** withhold or delete the slots, or return an old slot (it only opens with the old password). It cannot make a
   slot open for another account.
+- **The server's database can be searched for passwords, vault accounts included.** The stored public key (v2 login) and the key slot are
+  both verifiers: a guess costs one Argon2id run, one HKDF and either one point multiplication or one AES-GCM opening. The slot is the
+  one that cannot be removed without a user-held secret or giving up offline unlock, so no document may say the database alone is
+  safe from guessing for an account that has a vault. See [docs/LOGIN_V2_PLAN.md](LOGIN_V2_PLAN.md) sections 1.2 and 7.
 - **Offline guessing.** Someone who obtains the slots (from the server's database or the local cache) can try passwords offline,
   at the cost of one Argon2id run per guess, the same cost as attacking the login hash. A device secret (planned, opt-in) is what
   raises that.
@@ -263,3 +297,97 @@ PNG, because any lossy format would destroy the data. In a text, the message is 
   `python3 vault-core/src/test/python/verify_vectors.py`; it prints `OK` when both implementations agree. The file sample is a
   single segment, so the multi-segment layout (first segment shorter by the 40 byte stream header) is covered by the Java tests only.
 - The JavaFX windows are checked by looking at them; the logic they call is in the tested classes above.
+
+## 11. The v2 login and session binding
+
+Specified here so two independent implementations can agree on every byte. The protocol around it is in [API.md](API.md) section 12;
+the reasons are in [LOGIN_V2_PLAN.md](LOGIN_V2_PLAN.md).
+
+### 11.1 The login key
+
+`signSeed = HKDF-SHA256(master, salt = empty, info = "etvg-sign-v2", 32 bytes)`, the same `master` as `authKey` and `encKey` (section 2),
+so the three are independent. `signSeed` is the seed of an Ed25519 key (RFC 8032); its public key is the only value the server stores.
+The key signs, deterministically, so a signature over the same bytes is always the same.
+
+### 11.2 The transcript
+
+What the login key signs. Every field is written as a 4 byte big endian length followed by its bytes (the encoding of section 3), and the
+label comes first, so two different field lists can never give the same bytes:
+
+| # | Field | Bytes |
+|---|---|---|
+| 1 | label | ASCII: `etvg-login-v2` (signing in), `etvg-reauth-v2` (proving the password again), `etvg-register-v2` (a new key proving it is held, at an upgrade, a password change or a registration) |
+| 2 | protocol version | 4 bytes, `1` |
+| 3 | scheme | ASCII `sig` |
+| 4 | server id | UTF-8, the server's configured `server-id`; the client checks it equals the host of its own configured address and never signs otherwise |
+| 5 | username | UTF-8, canonical (as the server returned it) |
+| 6 | challenge | 32 bytes, single use, from the server |
+| 7 | public key | 32 bytes: the key the signature is checked with (for `register`, the new key) |
+| 8 | install thumbprint | ASCII, 43 characters (RFC 7638 of the install key, base64url), or empty. For a login or a registration, the key of the proof on that very request; for a re-authentication or an upgrade, the key the session is bound to |
+| 9 | KDF salt | 16 bytes |
+| 10 to 13 | KDF version, iterations, memory in KiB, parallelism | 4 bytes each, big endian |
+
+A transcript for one label never verifies as another. Because the server rebuilds it from its own records, and the install thumbprint
+is the key of a proof the server has verified, a proxy that strips or swaps the proof makes the signature fail.
+
+### 11.3 The DPoP proof and the body digest
+
+A proof is a JWT (RFC 9449) signed by the install key. Header, exactly: `{"typ":"dpop+jwt","alg":"EdDSA","jwk":{"kty":"OKP","crv":"Ed25519","x":<key>}}`.
+Claims: `jti` (16 random bytes, base64url, new for every proof), `htm`, `htu` (configured origin plus raw path, no query), `iat`, and when they
+apply `nonce`, `ath` (base64url SHA-256 of the access token) and `cdg` (base64url SHA-256 of the body). The client writes this JSON by hand
+with fixed member names; the nonce is validated as base64url of at most 64 characters, the token and the body contribute only their
+hash, the origin is checked as `scheme://host[:port]` and the path as `A-Za-z0-9-._~/` only (so nothing needs percent-encoding and nothing
+can add a member). The body digest header is `Content-Digest: sha-256=:<standard base64>:` (RFC 9530), over the exact bytes sent.
+The key's thumbprint is `base64url(SHA-256({"crv":"Ed25519","kty":"OKP","x":"..."}))`, 43 characters.
+
+### 11.4 The nonce and the replay memory
+
+The nonce is `base64url(8 byte epoch seconds || first 16 bytes of HMAC-SHA256(key = a subkey of the server secret, seconds))`, 32
+characters, accepted for five minutes (and up to five seconds ahead). It is stateless, so it survives a restart and works across
+instances. The server remembers `(thumbprint, jti)` until `iat` plus 120 seconds, at most 100,000 entries, in memory (and only for proofs
+made with a real session's key, so made-up keys cannot fill it). After a restart that memory is empty: **a captured request can be
+replayed for up to a minute.**
+
+### 11.5 The install key: keyring or file
+
+**Where it is kept.** The client uses the operating system's keyring when there is one fit to hold a key, and the file below when there
+is not. On Linux this is libsecret, the Secret Service, through Tentackle and Java's foreign function API; on this author's KDE machine
+the service that answers is GNOME Keyring (it owns `org.freedesktop.secrets`), not KWallet, and any service that implements that API
+would do. Tentackle's memory-only and preferences-file keyrings are refused. **Only the Linux libsecret path has been run.** The macOS
+Keychain and Windows Credential Manager paths are Tentackle's and have never been run here. The entry is one per data folder
+(`install-key-<16 hex of SHA-256 of the key file's path>`) and holds `ETVGIK1:` and the seed in base64url.
+
+- **An existing key file moves.** With nothing in the keyring and a key in the file, the seed is written to the keyring, read back and
+  compared, and only then is the file overwritten with zeros and removed. If the write fails or the read-back differs, the file is left
+  as it was and keeps being used (and the program says so). The key itself is unchanged, so sessions bound to it stay bound.
+- **A keyring that cannot be used** (no service, a refused unlock, a native error) means the file store does the work. The Security
+  window says which one is in use, so a fall back is never silent. A key in both places: if they are the same key the file is removed,
+  if they differ the keyring wins and the file is left alone.
+- **A damaged entry** (not `ETVGIK1:` and 32 bytes) is reported and left alone until the person agrees to replace it, like a damaged file.
+- **What this does and does not protect.** The key is no longer in a file that a backup, a disk image or another person's account
+  would carry, and the keyring is normally locked until the person logs in. **It does not stop malware running as the person:** on the
+  Linux Secret Service any program in the session can read an unlocked item. The key is also **not non-exportable**: it is a seed the
+  program reads into memory to sign. A key held in a TPM or Secure Enclave would be, and is not built (it was judged too much work for
+  the gain).
+- **Flatpak:** the sandbox in `packaging/linux/flatpak` has no permission to talk to `org.freedesktop.secrets`, so inside it the keyring
+  is not reachable and the file is used (visibly). That manifest has never been built, and also grants the whole home folder.
+- **Native access:** the keyring calls need Java's native access. The Linux launchers pass `--enable-native-access=ALL-UNNAMED`, and the
+  fat jar's manifest carries `Enable-Native-Access: ALL-UNNAMED` for every launcher (not verified by starting the jar that way).
+
+**The file** (used when there is no keyring, and read once to move a key out of it): `install-key.bin` in the program's data folder, `install/` subfolder: 8 bytes `ETVGIK1\n`, then the 32 byte seed. **The seed is stored
+unencrypted. A stolen key file is a stolen binding;** the key protects a stolen session token, not malware as the user or a copy of the
+user's files. The file is not protected by any device secret, and nothing here should be read as claiming that. On POSIX systems the folder
+is 0700 and the file 0600 (created empty with that mode, then written, then moved into place); a file others can read is tightened before
+use or refused. On Windows the file's access control list is replaced by one entry for the owner. **That Windows code, and anything
+on macOS, was written from the API documentation and has never been run.** If no file system rule can restrict the file the key is not
+stored, the client works without binding and says so. A damaged file is never replaced silently: the person is asked, and told that
+sessions bound to the old key stop working.
+
+### 11.6 Known answers
+
+`vault-core/src/test/resources/login-v2-vectors.properties` holds, from Python/OpenSSL/libargon2: the Argon2id master, `authKey`, `signSeed`
+and the public key of a known password; the login transcript with and without a thumbprint and its signature; the server's golden
+transcripts; RFC 8032 section 7.1 tests 1 and 2; the RFC 8037 appendix A.3 thumbprint; and a DPoP proof with its `Content-Digest`.
+`vault-core/src/test/python/verify_login_v2.py` recomputes every value without Java or Tink and also parses the proof with PyJWT and
+checks it refuses tampered variants. The Java tests (client and server) check the same literals, and the server's own parser accepts
+every proof the client builds (`ClientBuiltProofsTest`, 300 proofs).

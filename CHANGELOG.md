@@ -6,6 +6,44 @@ All notable changes to ETVaultGuard, newest first. A version's section is used a
 A release is a *mandatory* update when "Update Required" is in its title or in a heading of its notes. Text under a
 heading containing `!IMPORTANT!` is shown to users in the update window.
 
+## [12.1] - 2026-12-15
+
+Works with ETVaultGuard API server 3.2.0 or later (run its `migrate` first, schema version 12). It still signs in to an older server
+with the old login.
+
+### !IMPORTANT! What this changes
+- **Signing in no longer sends a key that is the same every time.** The program asks the server for a one-time challenge, signs it with a key
+  made from your password, and sends the signature. Someone who recorded your sign-in cannot repeat it. Your password still never leaves this
+  computer. The first time you sign in to an account that is still on the old login, the program upgrades it for you and signs in again.
+  If the account has an authenticator app it asks for one fresh code (up to three tries).
+- **Your sessions are tied to this computer.** The program keeps a small key file (`install/install-key.bin` in the program's data folder).
+  A stolen session token is useless without it. **The file is not encrypted: anyone who can read your files can copy the binding.** If it is
+  damaged the program tells you, and replaces it only if you agree; sessions tied to the old key then stop working.
+- **If the program's record of which accounts use the new sign-in is damaged** (`scheme-pins.json`), it refuses the old sign-in for every
+  account and asks before resetting the record.
+- **If the program's record of how your passwords were protected is damaged** (`kdf-pins.json`), it refuses to sign in or change a password
+  until you reset it, and tells you what a reset costs. Before, a damaged file was silently treated as empty. An empty or cut-short
+  `scheme-pins.json` or `kdf-pins.json` now counts as damaged too.
+- A computer whose clock is more than a minute wrong cannot sign in; the program says to check the clock.
+
+### Added
+- **The key that ties your sign-ins to this computer moves into the system keyring** (Linux: the Secret Service, through libsecret) when one is
+  available. An existing key file is moved only after the key has been read back from the keyring, and is then removed; if anything fails the
+  file is kept and used, and the Security window says where the key is. It does not protect against a program running as you, and the
+  Windows and macOS keyring code has never been run.
+- **A recovery key for the vault.** From the vault window ("Recovery Key..."), after typing your password, the program makes a key that opens
+  your vault if you forget the password. It is shown once, and you type its last group back to prove you have a copy. At unlock, "Use Recovery
+  Key..." opens the vault with it. A new key makes the old one stop working. **It opens the vault only: it does not reset your account
+  password.** Anyone who has the key and your key slots can open the vault, so keep it separate from this computer.
+- **Accounts that sign in with a passkey alone can move to the new sign-in.** After the passkey sign-in the program asks for the password once
+  (and an authenticator code if the account has one; three tries at most; "Not Now" is allowed). Before, such accounts were never upgraded.
+  A second computer also learns from the server that the account is already on the new sign-in. Needs server 3.2.0 or later.
+- Creating an account (yourself, or as an administrator) uses the new sign-in from the start; the old registration is used only for a server
+  that does not have it.
+- Signing in with a passkey alone now shows a code that you type in the browser, and the browser page says when and from which network the
+  request was made and which account it is for, and asks you to confirm.
+- Permission sets and permissions are named in the request body, so a set called "Read only" works while your session is tied to this computer.
+
 ## [12.0] - 2026-12-13
 
 Works with ETVaultGuard API server 3.1.0 or later (run its `migrate` first, schema version 9).

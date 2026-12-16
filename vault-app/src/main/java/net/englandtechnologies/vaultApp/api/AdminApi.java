@@ -103,13 +103,40 @@ public final class AdminApi {
 
     // ---------------------------------------------------------------- access control
 
+    /**
+     * A name never goes into the address (a space or a non-ASCII letter would need percent-encoding there, and a request tied to this
+     * computer's key names its exact path). It is sent in the body of a POST. A server that does not have those routes (404) is an
+     * older server, and then, only for a name that needs no encoding, the old route with the name in the address is used.
+     */
     public CompletableFuture<List<AccessEntry>> templateAccess(String token, String template) {
-        return api.call("GET", "/v1/admin/access/templates/" + encode(template), token, null).thenApply(AdminApi::entries);
+        String body = api.mapper().createObjectNode().put("name", template).toString();
+        return olderServerFallback(api.call("POST", "/v1/admin/access/templates/get", token, body), template,
+                () -> api.call("GET", "/v1/admin/access/templates/" + template, token, null)).thenApply(AdminApi::entries);
     }
 
     public CompletableFuture<Void> setTemplateAccess(String token, String template, Collection<String> granted) {
-        return api.call("PUT", "/v1/admin/access/templates/" + encode(template), token, grantedBody(granted))
+        ObjectNode body = api.mapper().createObjectNode().put("name", template);
+        ArrayNode array = body.putArray("granted");
+        granted.forEach(array::add);
+        return olderServerFallback(api.call("POST", "/v1/admin/access/templates/update", token, body.toString()), template,
+                () -> api.call("PUT", "/v1/admin/access/templates/" + template, token, grantedBody(granted)))
                 .thenApply(n -> null);
+    }
+
+    /** Runs {@code old} instead only if the new route does not exist (an older server) and the name is safe to put in an address. */
+    private CompletableFuture<JsonNode> olderServerFallback(CompletableFuture<JsonNode> attempt, String name,
+                                                            java.util.function.Supplier<CompletableFuture<JsonNode>> old) {
+        return attempt.handle((node, error) -> {
+            if (error == null) {
+                return CompletableFuture.completedFuture(node);
+            }
+            Throwable cause = error instanceof java.util.concurrent.CompletionException && error.getCause() != null ? error.getCause() : error;
+            if (cause instanceof ApiException failure && failure.kind() == ApiException.Kind.UNSUPPORTED
+                    && name != null && name.matches("[A-Za-z0-9._~-]{1,64}")) {
+                return old.get();
+            }
+            return CompletableFuture.<JsonNode>failedFuture(cause);
+        }).thenCompose(future -> future);
     }
 
     /**
@@ -143,7 +170,9 @@ public final class AdminApi {
      * Deletes a custom permission and every grant of it (SuperAdmin only).
      */
     public CompletableFuture<Void> deletePermission(String token, String action) {
-        return api.call("DELETE", "/v1/admin/access/permissions/" + encode(action), token, null).thenApply(n -> null);
+        String body = api.mapper().createObjectNode().put("action", action).toString();
+        return olderServerFallback(api.call("POST", "/v1/admin/access/permissions/delete", token, body), action,
+                () -> api.call("DELETE", "/v1/admin/access/permissions/" + action, token, null)).thenApply(n -> null);
     }
 
     // ---------------------------------------------------------------- permission sets (templates)
@@ -169,7 +198,9 @@ public final class AdminApi {
      * Deletes a custom set and takes it away from every user (SuperAdmin only).
      */
     public CompletableFuture<Void> deleteTemplate(String token, String name) {
-        return api.call("DELETE", "/v1/admin/access/templates/" + encode(name), token, null).thenApply(n -> null);
+        String body = api.mapper().createObjectNode().put("name", name).toString();
+        return olderServerFallback(api.call("POST", "/v1/admin/access/templates/delete", token, body), name,
+                () -> api.call("DELETE", "/v1/admin/access/templates/" + name, token, null)).thenApply(n -> null);
     }
 
     /**
@@ -218,13 +249,20 @@ public final class AdminApi {
     /**
      * Starts a session as another user (SuperAdmin only).
      *
-     * @param currentAuthKey the caller's own auth key, derived from their password
+     * @param currentAuthKey the caller's own auth key, derived from their password (an account on the old login)
      */
     public CompletableFuture<Session> switchUser(String token, String targetUserId, String currentAuthKey) {
-        String body = api.mapper().createObjectNode()
-                .put("targetUserId", targetUserId).put("currentAuthKey", currentAuthKey).toString();
-        return api.call("POST", "/v1/admin/switch-user", token, body)
-                .thenApply(node -> Session.from(api.toLoginResult(node)));
+        return switchUser(token, targetUserId, PasswordProof.v1(currentAuthKey));
+    }
+
+    /**
+     * @param proof the caller's own proof of their password, in the form their account's scheme needs
+     */
+    public CompletableFuture<Session> switchUser(String token, String targetUserId, PasswordProof proof) {
+        ObjectNode body = api.mapper().createObjectNode().put("targetUserId", targetUserId);
+        proof.addTo(body);
+        return api.call("POST", "/v1/admin/switch-user", token, body.toString())
+                .thenApply(node -> Session.from(api.toLoginResultFor(token, node)));
     }
 
     // ---------------------------------------------------------------- messages

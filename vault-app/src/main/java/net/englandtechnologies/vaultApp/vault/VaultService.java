@@ -3,6 +3,7 @@ package net.englandtechnologies.vaultApp.vault;
 import net.englandtechnologies.crypto.ClientKeyDerivation;
 import net.englandtechnologies.crypto.DerivedKeys;
 import net.englandtechnologies.crypto.vault.KeySlot;
+import net.englandtechnologies.crypto.vault.RecoveryKey;
 import net.englandtechnologies.crypto.vault.KeyWrapper;
 import net.englandtechnologies.crypto.vault.SlotType;
 import net.englandtechnologies.crypto.vault.VaultException;
@@ -123,6 +124,7 @@ public final class VaultService {
     private final VaultApi vaultApi;
     private final VaultCache cache;
     private final Executor crypto;
+    private final net.englandtechnologies.vaultApp.api.ReauthService reauth;
     private final Path baseFolder;
     private final Path scratchDir;
     private final UnlockThrottle throttle;
@@ -140,6 +142,7 @@ public final class VaultService {
         this.vaultApi = vaultApi;
         this.cache = cache;
         this.crypto = crypto;
+        this.reauth = new net.englandtechnologies.vaultApp.api.ReauthService(api, crypto);
         this.baseFolder = baseFolder;
         this.scratchDir = scratchDir;
         this.throttle = throttle;
@@ -256,7 +259,8 @@ public final class VaultService {
             UUID userId = UUID.fromString(session.user().id());
             result = api.prelogin(session.user().username())
                     .thenApplyAsync(pre -> prepare(userId, pre, password), crypto)
-                    .thenCompose(prepared -> vaultApi.replace(session.token(), prepared.authKeyText(), 0, List.of(prepared.slot()))
+                    .thenCompose(prepared -> proof(session, prepared, password)
+                            .thenCompose(proof -> vaultApi.replace(session.token(), proof, 0, List.of(prepared.slot())))
                             .handle((stored, error) -> {
                                 if (error != null) {
                                     prepared.vaultKey().close();
@@ -274,6 +278,28 @@ public final class VaultService {
     }
 
     private record Prepared(VaultKey vaultKey, KeySlot slot, String authKeyText, Prelogin pre) {
+    }
+
+    /**
+     * The proof of the password that replacing the slots needs: the auth key already derived for an account on the old
+     * login, or a v2 proof (a signature over a fresh server challenge, which derives once more) for an account on v2.
+     */
+    private CompletableFuture<net.englandtechnologies.vaultApp.api.PasswordProof> proof(Session session, Prepared prepared,
+                                                                                         char[] password) {
+        return proof(session, prepared.authKeyText(), password);
+    }
+
+    private CompletableFuture<net.englandtechnologies.vaultApp.api.PasswordProof> proof(Session session, String authKeyText,
+                                                                                         char[] password) {
+        try {
+            api.schemePins().requireReadable();
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+        if (api.schemePins().isV2(session.user().username())) {
+            return reauth.prove(session, password);
+        }
+        return CompletableFuture.completedFuture(net.englandtechnologies.vaultApp.api.PasswordProof.v1(authKeyText));
     }
 
     private Prepared prepare(UUID userId, Prelogin pre, char[] password) {
@@ -438,6 +464,136 @@ public final class VaultService {
         } catch (IOException | RuntimeException e) {
             // The copy is a convenience. Failing to write it must not fail the unlock.
             log.warn("The local vault key copy could not be saved: {}", e.toString());
+        }
+    }
+
+    // ------------------------------------------------------------------ the recovery key
+
+    /**
+     * @return whether the account has a recovery slot (so a recovery key can open the vault)
+     */
+    public CompletableFuture<Boolean> hasRecoveryKey(Session session) {
+        return vaultApi.slots(session.token())
+                .thenApply(slots -> slots.slots().stream().anyMatch(s -> s.type() == SlotType.RECOVERY));
+    }
+
+    /**
+     * Makes a recovery key for the unlocked vault and stores the slot it opens next to the password slot, replacing an earlier recovery
+     * slot (a new key makes the old one useless). The key is shown by the caller once and exists nowhere else: the server holds only the
+     * slot, which it cannot open. Needs the vault to be unlocked, and the password again as a proof, like any change to the slots.
+     * Takes ownership of {@code password} and wipes it.
+     *
+     * @return the recovery key as text, to show once. The caller must tell the person it is not shown again.
+     * @throws IllegalStateException (as the cause of the failed future) if the vault is not unlocked
+     * @throws ApiException          INVALID_CREDENTIALS for a wrong password, VAULT_CONFLICT if the slots changed since they were read
+     */
+    public CompletableFuture<String> createRecoveryKey(Session session, char[] password) {
+        CompletableFuture<String> result;
+        try {
+            Unlocked open = unlockedFor(session.user().id());
+            if (open == null) {
+                throw new IllegalStateException("Unlock the vault before making a recovery key.");
+            }
+            UUID userId = UUID.fromString(session.user().id());
+            result = api.prelogin(session.user().username())
+                    .thenCombine(vaultApi.slots(session.token()), (pre, slots) -> new Object[]{pre, slots})
+                    .thenApplyAsync(pair -> prepareRecovery(userId, open, (Prelogin) pair[0], (VaultSlots) pair[1], password), crypto)
+                    .thenCompose(prepared -> proof(session, prepared.authKeyText(), password)
+                            .thenCompose(proof -> vaultApi.replace(session.token(), proof, prepared.revision(), prepared.slots()))
+                            .handle((stored, error) -> {
+                                if (error != null) {
+                                    prepared.key().close();
+                                    throw rethrow(unwrap(error));
+                                }
+                                remember(session, prepared.pre(), stored);
+                                String text = prepared.key().display();
+                                prepared.key().close();
+                                return text;
+                            }));
+        } catch (RuntimeException e) {
+            result = CompletableFuture.failedFuture(e);
+        }
+        return result.whenComplete((v, error) -> Arrays.fill(password, '\0'));
+    }
+
+    private record PreparedRecovery(RecoveryKey key, List<KeySlot> slots, int revision, String authKeyText, Prelogin pre) {
+    }
+
+    private PreparedRecovery prepareRecovery(UUID userId, Unlocked open, Prelogin pre, VaultSlots current, char[] password) {
+        RecoveryKey key = null;
+        try (DerivedKeys keys = ClientKeyDerivation.derive(password, pre.salt(), pre.params())) {
+            if (current.revision() == 0 || current.slots().isEmpty()) {
+                throw new NoVaultException();
+            }
+            key = RecoveryKey.generate();
+            KeySlot recovery = KeyWrapper.wrapRecovery(userId, key, open.key(), open.keyVersion());
+            List<KeySlot> slots = new java.util.ArrayList<>();
+            for (KeySlot slot : current.slots()) {
+                if (slot.type() != SlotType.RECOVERY) {
+                    slots.add(slot);
+                }
+            }
+            slots.add(recovery);
+            return new PreparedRecovery(key, List.copyOf(slots), current.revision(), keys.authKeyText(), pre);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            if (key != null) {
+                key.close();
+            }
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Key derivation failed.", e);
+        } catch (RuntimeException e) {
+            if (key != null) {
+                key.close();
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Opens the vault with the recovery key, for a person who has forgotten the password. Needs a signed-in session (a passkey sign-in
+     * is enough). Wrong keys are counted like wrong passwords. This opens the vault only: the account's password is unchanged, because
+     * changing it needs the old one.
+     *
+     * @param recoveryKeyText what the person typed, in any case, with or without dashes
+     * @throws VaultException           (as the cause of the failed future) MALFORMED for a typing mistake, AUTHENTICATION_FAILED for a
+     *                                  well-formed key that does not open it, UNSUPPORTED if the account has no recovery slot
+     * @throws NoVaultException         if the account has no vault
+     * @throws TooManyAttemptsException after repeated wrong keys
+     */
+    public CompletableFuture<Void> unlockWithRecoveryKey(Session session, String recoveryKeyText) {
+        try {
+            long wait = throttle.waitSeconds();
+            if (wait > 0) {
+                throw new TooManyAttemptsException(wait);
+            }
+            UUID userId = UUID.fromString(session.user().id());
+            RecoveryKey key = RecoveryKey.parse(recoveryKeyText); // a typing mistake is not counted: nothing was tried
+            return material(session)
+                    .thenApplyAsync(m -> openWithRecovery(session, userId, m, key), crypto)
+                    .whenComplete((v, error) -> key.close())
+                    .thenAccept(this::replaceUnlocked);
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private Unlocked openWithRecovery(Session session, UUID userId, Material material, RecoveryKey key) {
+        if (material.slots().revision() == 0 || material.slots().slots().isEmpty()) {
+            throw new NoVaultException();
+        }
+        KeySlot slot = material.slots().slots().stream().filter(s -> s.type() == SlotType.RECOVERY).findFirst()
+                .orElseThrow(() -> new VaultException(VaultException.Kind.UNSUPPORTED, "This vault has no recovery key."));
+        try {
+            VaultKey vk = KeyWrapper.unwrapRecovery(userId, key, slot);
+            throttle.succeeded();
+            if (!material.offline()) {
+                remember(session, new Prelogin(material.salt(), material.params(), material.version()), material.slots());
+            }
+            return new Unlocked(userId, vk, slot.vaultKeyVersion());
+        } catch (VaultException e) {
+            if (e.kind() == VaultException.Kind.AUTHENTICATION_FAILED) {
+                throttle.failed();
+            }
+            throw e;
         }
     }
 

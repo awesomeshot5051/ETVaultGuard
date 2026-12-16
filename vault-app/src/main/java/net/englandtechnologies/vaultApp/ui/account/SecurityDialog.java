@@ -134,6 +134,7 @@ public final class SecurityDialog {
                 section("Passkeys", passkeyNote, passkeys, row(addPasskey, removePasskey)),
                 passwordlessSection,
                 section("Recovery Codes", recoveryLine, row(newCodes)),
+                thisComputerSection(),
                 close);
         layout.setAlignment(Pos.TOP_CENTER);
         layout.setPadding(new Insets(20));
@@ -507,6 +508,28 @@ public final class SecurityDialog {
     }
 
     // ---------------------------------------------------------------- layout helpers
+
+    /**
+     * Says where the key that ties sign-ins to this computer is kept, so a fall back to a plain file is never silent. It states what each
+     * place does and does not protect against.
+     */
+    private VBox thisComputerSection() {
+        Label line = new Label();
+        line.setWrapText(true);
+        line.setMaxWidth(470);
+        line.getStyleClass().add("info-label");
+        java.util.Optional<String> where = security.installKeyStorage();
+        if (where.isEmpty()) {
+            line.setText("Sign-ins are not tied to a key on this computer.");
+        } else {
+            boolean keyring = where.get().startsWith("the system keyring");
+            line.setText("Sign-ins are tied to a key on this computer, kept in " + where.get() + ". "
+                    + (keyring
+                    ? "It is not in a file that a backup or a copy of your files would carry. A program running as you can still ask the keyring for it."
+                    : "Anyone who can read your files can copy it."));
+        }
+        return section("This Computer", line);
+    }
 
     private static VBox section(String heading, javafx.scene.Node... content) {
         Label label = new Label(heading);

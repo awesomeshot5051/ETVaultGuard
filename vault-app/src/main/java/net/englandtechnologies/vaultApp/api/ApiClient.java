@@ -2,6 +2,7 @@ package net.englandtechnologies.vaultApp.api;
 
 import net.englandtechnologies.crypto.ClientKeyDerivation;
 import net.englandtechnologies.crypto.KdfParameters;
+import net.englandtechnologies.crypto.login.DpopProofBuilder;
 import net.englandtechnologies.vaultApp.api.ApiModels.CreatedUser;
 import net.englandtechnologies.vaultApp.api.ApiModels.KdfDefaults;
 import net.englandtechnologies.vaultApp.api.ApiModels.Keepalive;
@@ -27,6 +28,8 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -56,6 +59,9 @@ public final class ApiClient {
     private final Duration requestTimeout;
     private final ObjectMapper mapper = JsonMapper.builder().build();
     private final KdfGuard guard;
+    private final InstallBinding binding;
+    private final SchemePins schemePins;
+    private final ServerOrigin origin;
 
     /**
      * @param config validated application configuration
@@ -66,15 +72,28 @@ public final class ApiClient {
     }
 
     /**
+     * A client that does not bind sessions and keeps its scheme pins in memory only.
+     *
      * @param guard decides whether the password-protection settings a server returns may be used. Every prelogin and
      *              kdf-defaults answer goes through it before any caller derives a key from it.
      */
     public ApiClient(AppConfig config, KdfGuard guard) {
+        this(config, guard, InstallBinding.off(), SchemePins.inMemory());
+    }
+
+    /**
+     * @param binding    this computer's install key and what is known about the server's binding
+     * @param schemePins which accounts have moved to the v2 login on this computer
+     */
+    public ApiClient(AppConfig config, KdfGuard guard, InstallBinding binding, SchemePins schemePins) {
         this.guard = guard;
+        this.binding = binding;
+        this.schemePins = schemePins;
         this.baseUri = URI.create(config.serverUrl());
         if (!"https".equalsIgnoreCase(baseUri.getScheme())) {
             throw new IllegalArgumentException("The server URL must be https.");
         }
+        this.origin = ServerOrigin.of(config.serverUrl());
         this.requestTimeout = config.requestTimeout();
         HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(config.connectTimeout())
@@ -108,12 +127,153 @@ public final class ApiClient {
         return guard;
     }
 
+    public InstallBinding binding() {
+        return binding;
+    }
+
+    public SchemePins schemePins() {
+        return schemePins;
+    }
+
+    /**
+     * @return the origin and host of the configured server address, the only source of {@code htu} and of the server id check
+     */
+    public ServerOrigin origin() {
+        return origin;
+    }
+
     /**
      * Exchanges the derived auth key for a session.
      */
     public CompletableFuture<ApiModels.LoginAnswer> login(String username, String authKeyText) {
         String body = mapper.createObjectNode().put("username", username).put("authKey", authKeyText).toString();
-        return post("/v1/auth/login", null, body).thenApply(this::parseLoginAnswer);
+        return exec("POST", "/v1/auth/login", null, body, true).thenApply(this::loginAnswer);
+    }
+
+    /**
+     * The first step of the v2 login: asks for a challenge and the account's password-protection settings.
+     *
+     * @throws ApiException of kind UNSUPPORTED (in the future) when the server has no v2 login
+     */
+    public CompletableFuture<ApiModels.V2Begin> beginV2(String username) {
+        ObjectNode request = mapper.createObjectNode().put("username", username);
+        request.putArray("schemes").add("sig");
+        String body = request.toString();
+        return post("/v2/auth/begin", null, body).thenApply(this::parseV2Begin);
+    }
+
+    /**
+     * The second step of the v2 login: the signature over the transcript. The request carries a proof of this computer's
+     * install key when the server binds, and the transcript the caller signed named that key's thumbprint.
+     */
+    public CompletableFuture<ApiModels.LoginAnswer> loginV2(String username, byte[] challenge, byte[] signature) {
+        String body = mapper.createObjectNode().put("username", username).put("challenge", b64(challenge))
+                .put("signature", b64(signature)).toString();
+        return exec("POST", "/v2/auth/login", null, body, true).thenApply(this::loginAnswer);
+    }
+
+    /** A challenge for proving the password again, for the signed-in account. */
+    public CompletableFuture<ApiModels.V2Begin> beginReauth(String token) {
+        return post("/v2/auth/reauth/begin", token, null).thenApply(this::parseV2Begin);
+    }
+
+    /** A challenge for registering a v2 key, for the signed-in account. */
+    public CompletableFuture<ApiModels.V2Begin> beginUpgrade(String token) {
+        return post("/v2/auth/upgrade/begin", token, null).thenApply(this::parseV2Begin);
+    }
+
+    /**
+     * Registers the v2 key for the signed-in account.
+     *
+     * @param mfaMethod {@code totp} or {@code recovery}, or null when the account has no authenticator app
+     */
+    public CompletableFuture<Void> upgrade(String token, String currentAuthKeyText, byte[] publicKey, byte[] challenge,
+                                           byte[] signature, String mfaMethod, String mfaCode) {
+        ObjectNode body = mapper.createObjectNode().put("currentAuthKey", currentAuthKeyText).put("publicKey", b64(publicKey))
+                .put("challenge", b64(challenge)).put("signature", b64(signature));
+        if (mfaMethod != null) {
+            body.putObject("mfa").put("method", mfaMethod).put("code", mfaCode);
+        }
+        return post("/v2/auth/upgrade", token, body.toString()).thenApply(node -> null);
+    }
+
+    /** A challenge for creating an account with this name (public). */
+    public CompletableFuture<ApiModels.RegisterBegin> beginRegistration(String username) {
+        String body = mapper.createObjectNode().put("username", username).toString();
+        return post("/v2/auth/register/begin", null, body).thenApply(this::parseRegisterBegin);
+    }
+
+    /**
+     * Creates an account that signs in with the v2 login from the start. The request carries a proof of this computer's install key
+     * when the server binds, and the signature covers that key's thumbprint.
+     *
+     * @return ACTIVE or PENDING
+     */
+    public CompletableFuture<String> registerV2(ApiModels.NewV2Account account) {
+        ObjectNode body = v2AccountBody(account);
+        if (account.email() != null) {
+            body.put("email", account.email());
+        }
+        return exec("POST", "/v2/auth/register", null, body.toString(), true).thenApply(reply -> reply.node().path("status").asString("PENDING"));
+    }
+
+    /** An administrator creates a user or an admin that signs in with the v2 login from the start. */
+    public CompletableFuture<CreatedUser> createUserV2(String token, Role role, boolean enabled, ApiModels.NewV2Account account) {
+        ObjectNode body = v2AccountBody(account).put("role", role.name()).put("status", enabled ? "ACTIVE" : "DISABLED");
+        if (account.email() != null) {
+            body.put("email", account.email());
+        }
+        return post("/v2/users", token, body.toString()).thenApply(this::parseCreatedUser);
+    }
+
+    private ObjectNode v2AccountBody(ApiModels.NewV2Account account) {
+        return mapper.createObjectNode()
+                .put("username", account.username())
+                .put("displayName", account.displayName())
+                .put("salt", b64(account.salt()))
+                .put("iterations", account.params().iterations())
+                .put("memoryKiB", account.params().memoryKiB())
+                .put("parallelism", account.params().parallelism())
+                .put("version", account.version())
+                .put("publicKey", b64(account.publicKey()))
+                .put("challenge", b64(account.challenge()))
+                .put("signature", b64(account.signature()));
+    }
+
+    private ApiModels.RegisterBegin parseRegisterBegin(JsonNode node) {
+        try {
+            if (!node.path("ok").asBoolean(false) || !"sig".equals(node.path("scheme").asString("")) || node.path("version").asInt(-1) != 1) {
+                throw new IllegalArgumentException("Unsupported login scheme.");
+            }
+            byte[] challenge = ClientKeyDerivation.decodeBase64Url(requiredText(node, "challenge"));
+            if (challenge.length != 32) {
+                throw new IllegalArgumentException("Unexpected challenge length.");
+            }
+            return new ApiModels.RegisterBegin(requiredText(node, "serverId"), requiredText(node, "username"), challenge);
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable registration challenge: " + e.getMessage(), e);
+        }
+    }
+
+    private static String b64(byte[] bytes) {
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /** Parses a login answer and remembers that the session it carries is tied to the key, if the request carried a proof. */
+    private ApiModels.LoginAnswer loginAnswer(Reply reply) {
+        ApiModels.LoginAnswer answer = parseLoginAnswer(reply.node());
+        if (answer instanceof LoginResult done && reply.proofSent()) {
+            binding.markBound(done.token());
+        }
+        return answer;
+    }
+
+    private LoginResult loginResult(Reply reply) {
+        LoginResult done = parseLogin(reply.node());
+        if (reply.proofSent()) {
+            binding.markBound(done.token());
+        }
+        return done;
     }
 
     /**
@@ -123,7 +283,7 @@ public final class ApiClient {
      */
     public CompletableFuture<LoginResult> verifySecondFactor(String mfaToken, String method, String code) {
         String body = mapper.createObjectNode().put("mfaToken", mfaToken).put("method", method).put("code", code).toString();
-        return post("/v1/auth/mfa/verify", null, body).thenApply(this::parseLogin);
+        return exec("POST", "/v1/auth/mfa/verify", null, body, true).thenApply(this::loginResult);
     }
 
     /**
@@ -139,8 +299,8 @@ public final class ApiClient {
      */
     public CompletableFuture<java.util.Optional<LoginResult>> pollPasskeySignIn(String mfaToken, String ceremonyId) {
         String body = mapper.createObjectNode().put("mfaToken", mfaToken).put("ceremonyId", ceremonyId).toString();
-        return post("/v1/auth/mfa/passkey/poll", null, body).thenApply(node ->
-                node.has("token") ? java.util.Optional.of(parseLogin(node)) : java.util.Optional.<LoginResult>empty());
+        return exec("POST", "/v1/auth/mfa/passkey/poll", null, body, true).thenApply(reply ->
+                reply.node().has("token") ? java.util.Optional.of(loginResult(reply)) : java.util.Optional.<LoginResult>empty());
     }
 
     /**
@@ -154,19 +314,17 @@ public final class ApiClient {
      * Ends the session on the server.
      */
     public CompletableFuture<Void> logout(String token) {
-        return post("/v1/auth/logout", token, null).thenApply(node -> null);
+        return post("/v1/auth/logout", token, null).thenApply(node -> {
+            binding.forget(token);
+            return null;
+        });
     }
 
     /**
      * @return true if the server reports it is online and can reach its database
      */
     public CompletableFuture<Boolean> health() {
-        HttpRequest request = HttpRequest.newBuilder(baseUri.resolve("/v1/health"))
-                .timeout(requestTimeout)
-                .header("Accept", "application/json")
-                .GET()
-                .build();
-        return send(request).thenApply(node -> "ONLINE".equals(node.path("status").asString("")));
+        return get("/v1/health").thenApply(node -> "ONLINE".equals(node.path("status").asString("")));
     }
 
     /**
@@ -191,13 +349,25 @@ public final class ApiClient {
      */
     public CompletableFuture<ApiModels.PasswordlessStart> startPasswordless() {
         return post("/v1/auth/passkey/start", null, null).thenApply(node ->
-                new ApiModels.PasswordlessStart(parseCeremony(node), requiredPollToken(node)));
+                new ApiModels.PasswordlessStart(parseCeremony(node), requiredPollToken(node), optionalUserCode(node)));
     }
 
     public CompletableFuture<java.util.Optional<LoginResult>> pollPasswordless(ApiModels.PasswordlessStart start) {
         String body = mapper.createObjectNode().put("ceremonyId", start.ceremony().id()).put("pollToken", start.pollToken()).toString();
-        return post("/v1/auth/passkey/poll", null, body).thenApply(node ->
-                node.has("token") ? java.util.Optional.of(parseLogin(node)) : java.util.Optional.<LoginResult>empty());
+        return exec("POST", "/v1/auth/passkey/poll", null, body, true).thenApply(reply ->
+                reply.node().has("token") ? java.util.Optional.of(loginResult(reply)) : java.util.Optional.<LoginResult>empty());
+    }
+
+    /** The approval code, which must be eight characters of the unambiguous alphabet; absent only for an older server. */
+    private static String optionalUserCode(JsonNode node) {
+        JsonNode value = node.path("userCode");
+        if (value.isMissingNode() || value.isNull()) {
+            return null;
+        }
+        if (!value.isString() || !value.asString().matches("[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{8}")) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable passkey response: the approval code has the wrong shape.");
+        }
+        return value.asString();
     }
 
     private static String requiredPollToken(JsonNode node) {
@@ -258,6 +428,26 @@ public final class ApiClient {
         return post("/v1/auth/change-password", token, body.toString()).thenApply(node -> null);
     }
 
+    /**
+     * Changes the password of an account on the v2 login (see {@link ApiModels.PasswordChangeV2}).
+     */
+    public CompletableFuture<Void> changePasswordV2(String token, ApiModels.PasswordChangeV2 change) {
+        ObjectNode body = mapper.createObjectNode();
+        body.putObject("reauth").put("challenge", b64(change.reauthChallenge())).put("signature", b64(change.reauthSignature()));
+        body.put("salt", b64(change.newSalt()))
+                .put("iterations", change.params().iterations())
+                .put("memoryKiB", change.params().memoryKiB())
+                .put("parallelism", change.params().parallelism())
+                .put("version", change.version())
+                .put("newPublicKey", b64(change.newPublicKey()))
+                .put("newKeySignature", b64(change.newKeySignature()));
+        if (change.vaultSlot() != null) {
+            body.put("expectedRevision", change.expectedRevision());
+            body.set("vaultSlot", VaultApi.slotToJson(mapper, change.vaultSlot()));
+        }
+        return post("/v1/auth/change-password", token, body.toString()).thenApply(node -> null);
+    }
+
     private ObjectNode accountBody(NewAccount account) {
         ObjectNode body = accountFields(account);
         if (account.email() != null) {
@@ -288,22 +478,7 @@ public final class ApiClient {
      * @param jsonBody  the JSON body, or null for none
      */
     CompletableFuture<JsonNode> call(String method, String path, String token, String jsonBody) {
-        HttpRequest.Builder builder = HttpRequest.newBuilder(baseUri.resolve(path))
-                .timeout(requestTimeout)
-                .header("Accept", "application/json");
-        if (token != null) {
-            builder.header("Authorization", "Bearer " + token);
-        }
-        if (jsonBody != null) {
-            builder.header("Content-Type", "application/json");
-            builder.method(method, HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
-        } else if ("GET".equals(method) || "DELETE".equals(method)) {
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
-        } else {
-            // A real Content-Length of 0: the server rejects chunked requests.
-            builder.method(method, HttpRequest.BodyPublishers.noBody());
-        }
-        return send(builder.build());
+        return exec(method, path, token, jsonBody, false).thenApply(Reply::node);
     }
 
     /**
@@ -321,40 +496,125 @@ public final class ApiClient {
         return parseLogin(node);
     }
 
+    /**
+     * A session the server made from another one (switch user). The server ties it to the same key as the session it came
+     * from, so it is bound exactly when that one is.
+     */
+    LoginResult toLoginResultFor(String originatingToken, JsonNode node) {
+        LoginResult result = parseLogin(node);
+        if (binding.isBound(originatingToken)) {
+            binding.markBound(result.token());
+        }
+        return result;
+    }
+
     private CompletableFuture<JsonNode> get(String path) {
-        HttpRequest request = HttpRequest.newBuilder(baseUri.resolve(path))
-                .timeout(requestTimeout)
-                .header("Accept", "application/json")
-                .GET()
-                .build();
-        return send(request);
+        return exec("GET", path, null, null, false).thenApply(Reply::node);
     }
 
     private CompletableFuture<JsonNode> post(String path, String bearerToken, String jsonBody) {
+        return exec("POST", path, bearerToken, jsonBody, false).thenApply(Reply::node);
+    }
+
+    /**
+     * What came back, and whether the request carried a proof of this computer's install key. A session token that
+     * arrives in a reply to a request with a proof is tied to that key by the server.
+     */
+    private record Reply(JsonNode node, boolean proofSent) {
+    }
+
+    /** One request, ready to send. */
+    private record Prepared(HttpRequest request, boolean proofSent) {
+    }
+
+    /**
+     * The one place every request is built and sent. It attaches the session token with the right scheme, the {@code DPoP}
+     * proof and the {@code Content-Digest} header (both computed over the exact bytes sent), reads {@code DPoP-Nonce} and
+     * {@code Date} from every response, and retries exactly once when the server asks for a new nonce.
+     *
+     * @param bindLogin true for a request that carries no token but starts or finishes a sign-in: it carries a proof when
+     *                  the server binds, so the session it creates is tied to this computer's key
+     */
+    private CompletableFuture<Reply> exec(String method, String path, String token, String jsonBody, boolean bindLogin) {
+        return attempt(method, path, token, jsonBody, bindLogin, false);
+    }
+
+    private CompletableFuture<Reply> attempt(String method, String path, String token, String jsonBody, boolean bindLogin,
+                                             boolean retried) {
+        Prepared prepared;
+        try {
+            prepared = prepare(method, path, token, jsonBody, bindLogin);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            // For example a path that would need percent-encoding: the proof must name exactly what is sent, so it is refused.
+            return CompletableFuture.failedFuture(new ApiException(ApiException.Kind.PROTOCOL,
+                    "The request could not be prepared safely: " + e.getMessage(), e));
+        }
+        return http.sendAsync(prepared.request(), HttpResponse.BodyHandlers.ofInputStream())
+                .handle((response, error) -> {
+                    if (error != null) {
+                        return CompletableFuture.<Reply>failedFuture(translateTransportError(error));
+                    }
+                    try {
+                        observe(response);
+                        return CompletableFuture.completedFuture(new Reply(interpret(response), prepared.proofSent()));
+                    } catch (ApiException e) {
+                        if (e.kind() == ApiException.Kind.USE_DPOP_NONCE && !retried) {
+                            // The fresh nonce is already stored. A new proof, a new jti, the same body.
+                            return attempt(method, path, token, jsonBody, bindLogin, true);
+                        }
+                        if (e.kind() == ApiException.Kind.USE_DPOP_NONCE) {
+                            return CompletableFuture.<Reply>failedFuture(new ApiException(ApiException.Kind.PROTOCOL,
+                                    "The server asked for a new nonce twice in a row."));
+                        }
+                        return CompletableFuture.<Reply>failedFuture(e);
+                    }
+                })
+                .thenCompose(future -> future);
+    }
+
+    private Prepared prepare(String method, String path, String token, String jsonBody, boolean bindLogin) {
+        int query = path.indexOf('?');
+        String rawPath = query < 0 ? path : path.substring(0, query);
+        byte[] body = jsonBody == null ? null : jsonBody.getBytes(StandardCharsets.UTF_8);
+        boolean bound = token != null && binding.isBound(token);
+        boolean prove = binding.canProve() && (bound || (token == null && bindLogin));
+        if (bound && !prove) {
+            throw new IllegalStateException("The session is tied to a key that is not available.");
+        }
         HttpRequest.Builder builder = HttpRequest.newBuilder(baseUri.resolve(path))
                 .timeout(requestTimeout)
                 .header("Accept", "application/json");
-        if (bearerToken != null) {
-            builder.header("Authorization", "Bearer " + bearerToken);
+        if (token != null) {
+            builder.header("Authorization", (bound ? "DPoP " : "Bearer ") + token);
         }
-        if (jsonBody != null) {
-            builder.header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
+        if (prove) {
+            DpopProofBuilder.Built built = binding.builder().build(method, origin.origin(), rawPath, binding.nonce(),
+                    bound ? token : null, body);
+            builder.header("DPoP", built.proof());
+            if (built.contentDigest() != null) {
+                builder.header("Content-Digest", built.contentDigest());
+            }
+        }
+        if (body != null) {
+            builder.header("Content-Type", "application/json");
+            builder.method(method, HttpRequest.BodyPublishers.ofByteArray(body));
         } else {
-            // A real Content-Length of 0: the server rejects chunked requests.
-            builder.POST(HttpRequest.BodyPublishers.noBody());
+            // A real Content-Length of 0 (the server rejects chunked requests), and no body means no digest.
+            builder.method(method, HttpRequest.BodyPublishers.noBody());
         }
-        return send(builder.build());
+        return new Prepared(builder.build(), prove);
     }
 
-    private CompletableFuture<JsonNode> send(HttpRequest request) {
-        return http.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream())
-                .handle((response, error) -> {
-                    if (error != null) {
-                        throw translateTransportError(error);
-                    }
-                    return interpret(response);
-                });
+    /** Reads {@code DPoP-Nonce} and {@code Date} from any response, including errors. Never throws. */
+    private void observe(HttpResponse<?> response) {
+        response.headers().firstValue("DPoP-Nonce").ifPresent(binding::acceptNonce);
+        response.headers().firstValue("Date").ifPresent(date -> {
+            try {
+                binding.observeServerTime(ZonedDateTime.parse(date, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant(), binding.now());
+            } catch (RuntimeException ignored) {
+                // A Date that cannot be read says nothing about the clock.
+            }
+        });
     }
 
     private JsonNode interpret(HttpResponse<InputStream> response) {
@@ -386,6 +646,15 @@ public final class ApiClient {
 
     private ApiException errorFor(int status, JsonNode node, HttpResponse<?> response) {
         String code = node.path("error").asString("");
+        if (status == 401 && "use_dpop_nonce".equals(code)) {
+            return new ApiException(ApiException.Kind.USE_DPOP_NONCE, "The server asked for a new nonce.");
+        }
+        if (status == 401 && "invalid_dpop_proof".equals(code)) {
+            return invalidProof();
+        }
+        if (status == 403 && "binding_required".equals(code)) {
+            return new ApiException(ApiException.Kind.BINDING_REQUIRED, "The server requires a session tied to this computer's key.");
+        }
         if (status == 401 && "invalid_credentials".equals(code)) {
             return new ApiException(ApiException.Kind.INVALID_CREDENTIALS, "Invalid credentials.");
         }
@@ -431,6 +700,21 @@ public final class ApiClient {
             return new ApiException(ApiException.Kind.SERVER_UNAVAILABLE, "Server error " + status + " (" + code + ").");
         }
         return new ApiException(ApiException.Kind.PROTOCOL, "Unexpected response " + status + " (" + code + ").");
+    }
+
+    /**
+     * The server gives no reason for a refused proof. If this computer's clock is far from the server's (proofs allow a minute),
+     * that is the explanation to show; otherwise it is reported as a refusal and is not retried.
+     */
+    private ApiException invalidProof() {
+        long skew = binding.clockSkewSeconds();
+        if (Math.abs(skew) > 30) {
+            long minutes = Math.max(1, Math.round(Math.abs(skew) / 60.0));
+            return new ApiException(ApiException.Kind.CLOCK_SKEW, "Your computer's clock is about "
+                    + (Math.abs(skew) < 90 ? Math.abs(skew) + " seconds" : minutes + " minutes") + (skew > 0 ? " ahead of" : " behind")
+                    + " the server's. Check your system clock (turn on automatic time) and try again.");
+        }
+        return new ApiException(ApiException.Kind.BINDING_REJECTED, "The server did not accept this computer's proof for the request.");
     }
 
     private static long retryAfter(HttpResponse<?> response) {
@@ -485,6 +769,26 @@ public final class ApiClient {
     }
 
     // ---------------------------------------------------------------- parsing
+
+    private ApiModels.V2Begin parseV2Begin(JsonNode node) {
+        try {
+            if (!node.path("ok").asBoolean(false) || !"sig".equals(node.path("scheme").asString(""))
+                    || node.path("version").asInt(-1) != 1 || !"argon2id".equals(node.path("kdf").asString(""))) {
+                throw new IllegalArgumentException("Unsupported login scheme.");
+            }
+            byte[] challenge = ClientKeyDerivation.decodeBase64Url(requiredText(node, "challenge"));
+            byte[] salt = ClientKeyDerivation.decodeBase64Url(requiredText(node, "salt"));
+            if (challenge.length != 32 || salt.length != ClientKeyDerivation.SALT_BYTES) {
+                throw new IllegalArgumentException("Unexpected challenge or salt length.");
+            }
+            KdfParameters params = new KdfParameters(
+                    requiredInt(node, "iterations"), requiredInt(node, "memoryKiB"), requiredInt(node, "parallelism"));
+            return new ApiModels.V2Begin(requiredText(node, "serverId"), 1, "sig", requiredText(node, "username"), challenge, salt,
+                    params, requiredInt(node, "kdfVersion"));
+        } catch (IllegalArgumentException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Unacceptable login challenge: " + e.getMessage(), e);
+        }
+    }
 
     private Prelogin parsePrelogin(JsonNode node) {
         try {
