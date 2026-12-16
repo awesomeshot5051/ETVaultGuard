@@ -31,6 +31,9 @@ with the old login.
   available. An existing key file is moved only after the key has been read back from the keyring, and is then removed; if anything fails the
   file is kept and used, and the Security window says where the key is. It does not protect against a program running as you, and the
   Windows and macOS keyring code has never been run.
+- **Fix the vault password after using the recovery key.** If you open the vault with the recovery key, the program offers to make your current
+  account password open it again (for example after the account password was reset). The same vault key is kept and the recovery key keeps
+  working. A dated copy of the old key slots is saved first, and nothing is changed if that copy cannot be made.
 - **A recovery key for the vault.** From the vault window ("Recovery Key..."), after typing your password, the program makes a key that opens
   your vault if you forget the password. It is shown once, and you type its last group back to prove you have a copy. At unlock, "Use Recovery
   Key..." opens the vault with it. A new key makes the old one stop working. **It opens the vault only: it does not reset your account

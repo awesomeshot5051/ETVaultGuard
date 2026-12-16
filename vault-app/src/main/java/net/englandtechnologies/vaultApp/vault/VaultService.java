@@ -53,6 +53,15 @@ public final class VaultService {
     public record Status(boolean hasVault, boolean unlocked, boolean offline) {
     }
 
+    /** The dated copy of the old key slots, which must exist before the server's slots are replaced, could not be made. Nothing was changed. */
+    public static final class BackupFailedException extends RuntimeException {
+        private static final long serialVersionUID = 1L;
+
+        public BackupFailedException(Throwable cause) {
+            super("A copy of the old key slots could not be saved, so nothing was changed.", cause);
+        }
+    }
+
     /** The slots could not be opened because the account has no vault yet. */
     public static final class NoVaultException extends RuntimeException {
         private static final long serialVersionUID = 1L;
@@ -594,6 +603,116 @@ public final class VaultService {
                 throttle.failed();
             }
             throw e;
+        }
+    }
+
+    // ------------------------------------------------------------------ repairing the password slot
+
+    /**
+     * Makes the account's current password open the vault again, for a vault that is open already (usually through the recovery key).
+     * This is what is needed after the password slot was wrapped for a password that is no longer the account's: an operator reset of
+     * the account password, or a forgotten vault password. The same vault key is wrapped for the current password and replaces the
+     * password slot. Every other slot (the recovery slot above all) is carried unchanged.
+     *
+     * <p>Before anything is sent, the old slots are copied to a dated file next to the saved copy and the copy is read back and compared
+     * ({@link VaultCache#backUpSlots}); if that fails nothing is changed ({@link BackupFailedException}). The server asks for the password as
+     * a proof, so a mistyped password is refused there and cannot lock anyone out. An existing password slot that cannot be read at all
+     * (a newer format) is never replaced, and neither is a vault whose slots hold a different vault key generation than the one open here.</p>
+     *
+     * <p>Takes ownership of {@code password} and wipes it. It must be the account's current password.</p>
+     *
+     * @return true if the password slot was replaced, false if the password already opened it (nothing was changed)
+     * @throws IllegalStateException (as the cause of the failed future) if the vault is not open
+     * @throws BackupFailedException (as the cause) if the copy of the old slots could not be saved
+     * @throws ApiException          INVALID_CREDENTIALS for a wrong password, VAULT_CONFLICT if the slots changed since they were read
+     */
+    public CompletableFuture<Boolean> repairPasswordSlot(Session session, char[] password) {
+        CompletableFuture<Boolean> result;
+        try {
+            Unlocked open = unlockedFor(session.user().id());
+            if (open == null) {
+                throw new IllegalStateException("Unlock the vault before repairing its password.");
+            }
+            UUID userId = UUID.fromString(session.user().id());
+            String username = session.user().username();
+            result = api.prelogin(username)
+                    .thenCombine(vaultApi.slots(session.token()), (pre, slots) -> new Object[]{pre, slots})
+                    .thenApplyAsync(pair -> prepareRepair(session, userId, open, (Prelogin) pair[0], (VaultSlots) pair[1], password), crypto)
+                    .thenCompose(prepared -> {
+                        if (prepared.unchanged()) {
+                            return CompletableFuture.completedFuture(false);
+                        }
+                        return proof(session, prepared.authKeyText(), password)
+                                .thenCompose(proof -> vaultApi.replace(session.token(), proof, prepared.revision(), prepared.slots()))
+                                .handle((stored, error) -> {
+                                    if (error != null) {
+                                        throw rethrow(unwrap(error));
+                                    }
+                                    remember(session, prepared.pre(), stored);
+                                    // The server accepted the password as a proof under these settings, so they are the account's own.
+                                    api.guard().remember(username, prepared.pre().params(), prepared.pre().version());
+                                    return true;
+                                });
+                    });
+        } catch (RuntimeException e) {
+            result = CompletableFuture.failedFuture(e);
+        }
+        return result.whenComplete((v, error) -> Arrays.fill(password, '\0'));
+    }
+
+    private record PreparedRepair(boolean unchanged, List<KeySlot> slots, int revision, String authKeyText, Prelogin pre) {
+    }
+
+    private PreparedRepair prepareRepair(Session session, UUID userId, Unlocked open, Prelogin pre, VaultSlots current, char[] password) {
+        if (current.revision() == 0 || current.slots().isEmpty()) {
+            throw new NoVaultException();
+        }
+        for (KeySlot slot : current.slots()) {
+            if (slot.vaultKeyVersion() != open.keyVersion()) {
+                // The slots on the server hold another generation of the vault key than the one open here: wrapping this one would be wrong.
+                throw new ApiException(ApiException.Kind.VAULT_CONFLICT, "The key slots changed while the vault was open.");
+            }
+        }
+        byte[] enc = null;
+        try (DerivedKeys keys = ClientKeyDerivation.derive(password, pre.salt(), pre.params())) {
+            enc = keys.encKeyCopy();
+            for (KeySlot slot : current.slots()) {
+                if (slot.type() != SlotType.PASSWORD) {
+                    continue;
+                }
+                try {
+                    KeyWrapper.unwrap(userId, enc, slot).close();
+                    return new PreparedRepair(true, current.slots(), current.revision(), keys.authKeyText(), pre);
+                } catch (VaultException e) {
+                    if (e.kind() != VaultException.Kind.AUTHENTICATION_FAILED) {
+                        throw e; // a slot this version cannot read is never replaced
+                    }
+                }
+            }
+            KeySlot fresh = KeyWrapper.wrapPassword(userId, enc, open.key(), open.keyVersion());
+            KeyWrapper.unwrap(userId, enc, fresh).close(); // a slot that could not be opened would lock the person out
+            List<KeySlot> slots = new java.util.ArrayList<>();
+            slots.add(fresh);
+            for (KeySlot slot : current.slots()) {
+                if (slot.type() != SlotType.PASSWORD) {
+                    slots.add(slot);
+                }
+            }
+            VaultCache.Entry before = new VaultCache.Entry(session.user().id(), session.user().username(), pre.salt(), pre.params(),
+                    pre.version(), current.revision(), current.slots());
+            try {
+                String name = cache.backUpSlots(before, "repair", java.time.Instant.now());
+                log.info("The old key slots were copied to {} before the password slot was replaced.", name);
+            } catch (IOException e) {
+                throw new BackupFailedException(e);
+            }
+            return new PreparedRepair(false, List.copyOf(slots), current.revision(), keys.authKeyText(), pre);
+        } catch (IllegalArgumentException | IllegalStateException e) {
+            throw new ApiException(ApiException.Kind.PROTOCOL, "Key derivation failed.", e);
+        } finally {
+            if (enc != null) {
+                Arrays.fill(enc, (byte) 0);
+            }
         }
     }
 

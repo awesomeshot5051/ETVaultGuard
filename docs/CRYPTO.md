@@ -90,6 +90,13 @@ person once. Nothing about it is derived from the password, and the server never
 - **Using one** needs a signed-in session (a passkey sign-in is enough), because the slots come from the server or from the saved copy.
   A wrong well-formed key counts like a wrong password (the same throttle). **It opens the vault only.** The account's password is not
   changed: changing it asks for the old one, and a reset flow for a forgotten password is not built.
+- **Repairing the password slot.** When the password slot is wrapped for a password that is no longer the account's (an operator reset, a
+  forgotten vault password), the vault is opened with the recovery key and the same vault key is wrapped for the current password
+  (`VaultService.repairPasswordSlot`). The new slot replaces only the password slot and is opened once before it is sent; the recovery slot
+  and every other slot are carried unchanged. The server asks for the password as a proof, so a mistyped password is refused. A password
+  slot this version cannot read, or slots that hold another vault key generation than the one open, are never replaced. **Before anything is
+  sent, the old slots are copied to `slots-before-repair-<UTC time>.json` in the account's folder (owner only), and the copy is read back and
+  compared; if that fails nothing is changed.** Nothing in the copy is secret (the slots are wrapped, the salt and cost are public).
 - **Independent check:** `vault-core/src/test/python/verify_recovery.py` implements the text form and the slot from this description
   alone. It opens the slot the Java code made, and the Java tests open the slot the script made.
 - **What it does to the threat model:** a second way to open the vault exists. Whoever has the recovery key and the account's slots (the
