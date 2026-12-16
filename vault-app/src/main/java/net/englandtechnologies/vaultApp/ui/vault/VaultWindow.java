@@ -345,7 +345,7 @@ public final class VaultWindow {
                 if (cause instanceof net.englandtechnologies.vaultApp.api.ApiException api
                         && api.kind() == net.englandtechnologies.vaultApp.api.ApiException.Kind.INVALID_CREDENTIALS) {
                     Alerts.error(stage, "Vault Password", "That password was not accepted. Nothing was changed.");
-                } else if (cause instanceof VaultService.BackupFailedException) {
+                } else if (cause instanceof net.englandtechnologies.vaultApp.api.SlotBackupFailedException) {
                     Alerts.error(stage, "Vault Password", "A copy of the old key slots could not be saved, so nothing was changed.");
                 } else {
                     Alerts.error(stage, "Vault Password", Messages.forAccountError(error));

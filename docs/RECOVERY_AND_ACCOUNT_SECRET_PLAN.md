@@ -77,7 +77,7 @@ New in the server (target 3.3.0):
   Before anything is sent, the old slots are copied to `slots-before-repair-<time>.json` next to the saved copy and the copy is read back and
   compared (`VaultCache.backUpSlots`); if that fails nothing is changed. The server's password proof means a mistyped password is refused. A
   slot this version cannot read is never replaced. Every other slot, above all the recovery slot, is carried unchanged.
-- **Change the password with the recovery key (step 1b, needed by decision E).** Found while reading `PasswordService`: the normal password
+- **Change the password with the recovery key (BUILT, step 1b, needed by decision E).** Found while reading `PasswordService`: the normal password
   change re-wraps the old password slot, and when that slot does not open with the current password (which is exactly the state after an
   operator reset) the change fails as "wrong password". So the forced change at the next sign-in would be blocked. Step 1b lets the
   person give the recovery key in that case, so the vault key comes from the recovery slot and is wrapped for the new password in the same
@@ -115,7 +115,8 @@ still be opened from that copy. Without the copy a discard is permanent, so with
 
 1. **Done.** Repair the password slot from the recovery key (client only). Tests: nothing to repair, wrong password, conflict, locked vault,
    a slot that cannot be read, another key generation, a copy that cannot be made, the v2 proof, nothing secret sent; mutation checks.
-1b. Change the password with the recovery key when the current password does not open the slot (client only; see 1.4).
+1b. **Done.** Change the password with the recovery key when the current password does not open the slot (client only; see 1.4). Tests: the
+   key is used only when needed, the old slots are copied first, a typing mistake or wrong key changes nothing, the v2 proof; mutation checks.
 2. Server `begin` and `verify` with a stub mail sender (**tests never read the real mail key file**), the uniform answers, limits.
 3. Server `complete`, slots, revoke, audit, mail, V13. Integration tests for each rule above, including: a v1 account becomes v2; a token
    works once; a login signature is refused as a reset signature; an old session stops working; `discardVault` deletes only what it should.

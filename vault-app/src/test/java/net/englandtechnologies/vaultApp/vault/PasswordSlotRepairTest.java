@@ -416,7 +416,7 @@ class PasswordSlotRepairTest {
             assumeTrue(!Files.isWritable(folder), "running as a user that ignores directory permissions");
             CompletionException e = assertThrows(CompletionException.class,
                     () -> vault.repairPasswordSlot(session, PASSWORD.toCharArray()).join());
-            assertInstanceOf(VaultService.BackupFailedException.class, e.getCause());
+            assertInstanceOf(net.englandtechnologies.vaultApp.api.SlotBackupFailedException.class, e.getCause());
             assertTrue(puts().isEmpty(), "the server's slots are untouched when the copy cannot be made");
         } finally {
             Files.setPosixFilePermissions(folder, PosixFilePermissions.fromString("rwx------"));

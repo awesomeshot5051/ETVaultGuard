@@ -97,6 +97,16 @@ person once. Nothing about it is derived from the password, and the server never
   slot this version cannot read, or slots that hold another vault key generation than the one open, are never replaced. **Before anything is
   sent, the old slots are copied to `slots-before-repair-<UTC time>.json` in the account's folder (owner only), and the copy is read back and
   compared; if that fails nothing is changed.** Nothing in the copy is secret (the slots are wrapped, the salt and cost are public).
+- **Changing the password with the recovery key.** The ordinary password change re-wraps the old password slot, so when that slot does not
+  open with the current password (after an operator reset, or a forgotten vault password) it fails as a wrong password. The change then takes
+  the recovery key as an optional extra (`PasswordService.changePassword(session, current, next, recoveryKeyText)`). If the password slot
+  opens, the key is not used at all. If it does not, the vault key is unwrapped from the recovery slot, wrapped for the new password and
+  opened once as a check, and it travels as the new `PASSWORD` slot in the same request as the new credentials. The recovery slot is not in
+  the request and stays as it is. **Before the request is built, the old slots are copied to `slots-before-password-change-<UTC time>.json`
+  and the copy is verified, as for a repair; if that fails, or there is no way to make it, nothing is sent.** A typing mistake in the key fails
+  before anything is requested, a well-formed key that does not open the recovery slot changes nothing, and a password slot this version
+  cannot read, or slots holding different generations of the vault key, are never replaced. The server still checks the current password
+  (an auth key, or a v2 signature), so a recovery key alone changes nothing. The key is never sent.
 - **Independent check:** `vault-core/src/test/python/verify_recovery.py` implements the text form and the slot from this description
   alone. It opens the slot the Java code made, and the Java tests open the slot the script made.
 - **What it does to the threat model:** a second way to open the vault exists. Whoever has the recovery key and the account's slots (the

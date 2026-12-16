@@ -125,6 +125,18 @@ public final class ChangePasswordDialog {
         PasswordField repeatField = new PasswordField();
         repeatField.getStyleClass().add("text-field");
 
+        // Shown only after the old password was refused: a vault whose password differs from the account's (after a reset) needs the recovery key.
+        Label recoveryLabel = new Label("Recovery Key (only if your vault password is different):");
+        recoveryLabel.setWrapText(true);
+        recoveryLabel.setMaxWidth(300);
+        TextField recoveryField = new TextField();
+        recoveryField.getStyleClass().add("text-field");
+        recoveryField.setPromptText("XXXX-XXXX-XXXX-...");
+        for (javafx.scene.Node node : List.of(recoveryLabel, recoveryField)) {
+            node.setVisible(false);
+            node.setManaged(false);
+        }
+
         Label emailLabel = new Label("Email:");
         TextField emailField = new TextField();
         emailField.getStyleClass().add("text-field");
@@ -163,13 +175,14 @@ public final class ChangePasswordDialog {
             }
             char[] oldPassword = oldText.toCharArray();
             char[] newPassword = newText.toCharArray();
+            String recoveryText = recoveryField.isVisible() ? recoveryField.getText().trim() : "";
             char[] keepForEmail = forced && emailPlan != null && emailPlan.needsStep() ? newText.toCharArray() : null;
             oldField.clear();
             newField.clear();
             repeatField.clear();
 
             submit.setDisable(true);
-            passwords.changePassword(session, oldPassword, newPassword).whenComplete((v, error) -> Platform.runLater(() -> {
+            passwords.changePassword(session, oldPassword, newPassword, recoveryText.isEmpty() ? null : recoveryText).whenComplete((v, error) -> Platform.runLater(() -> {
                 if (error == null) {
                     changed = true;
                     passwordForEmail = keepForEmail;
@@ -184,16 +197,31 @@ public final class ChangePasswordDialog {
                     java.util.Arrays.fill(keepForEmail, '\0');
                 }
                 Throwable cause = error instanceof CompletionException && error.getCause() != null ? error.getCause() : error;
-                if (cause instanceof net.englandtechnologies.vaultApp.api.ApiException api
+                if (cause instanceof net.englandtechnologies.crypto.vault.VaultException vault) {
+                    Alerts.error(stage, "Recovery Key", switch (vault.kind()) {
+                        case MALFORMED -> vault.getMessage();
+                        case AUTHENTICATION_FAILED -> "That recovery key did not open the vault. It may be an older key that was replaced by a newer one.";
+                        case UNSUPPORTED -> "This vault has no recovery key, or needs a newer version of the program.";
+                    });
+                } else if (cause instanceof net.englandtechnologies.vaultApp.api.SlotBackupFailedException) {
+                    Alerts.error(stage, "Error", "A copy of the old key slots could not be saved, so nothing was changed.");
+                } else if (cause instanceof net.englandtechnologies.vaultApp.api.ApiException api
                         && api.kind() == net.englandtechnologies.vaultApp.api.ApiException.Kind.INVALID_CREDENTIALS) {
-                    Alerts.error(stage, "Error", "The old password is not correct.");
+                    Alerts.error(stage, "Error", "The old password is not correct.\n\nIf your vault uses a different password from your "
+                            + "account (for example after your password was reset), enter your recovery key in the extra field and submit again.");
+                    for (javafx.scene.Node node : List.of(recoveryLabel, recoveryField)) {
+                        node.setVisible(true);
+                        node.setManaged(true);
+                    }
+                    stage.sizeToScene();
                 } else {
                     Alerts.error(stage, "Error", "Failed to change password.\n" + Messages.forAccountError(error));
                 }
             }));
         });
 
-        VBox layout = new VBox(10, oldLabel, oldField, newLabel, newField, strengthMeter, repeatLabel, repeatField, submit);
+        VBox layout = new VBox(10, oldLabel, oldField, newLabel, newField, strengthMeter, repeatLabel, repeatField, recoveryLabel, recoveryField,
+                submit);
         if (forced && emailPlan != null && emailPlan.asksForAddress()) {
             layout.getChildren().addAll(layout.getChildren().indexOf(submit), List.of(emailLabel, emailField, emailNote));
         }

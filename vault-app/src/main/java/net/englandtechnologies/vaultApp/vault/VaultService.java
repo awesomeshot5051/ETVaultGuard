@@ -13,6 +13,7 @@ import net.englandtechnologies.vaultApp.api.ApiException;
 import net.englandtechnologies.vaultApp.api.ApiModels.Prelogin;
 import net.englandtechnologies.vaultApp.api.ApiModels.VaultSlots;
 import net.englandtechnologies.vaultApp.api.Session;
+import net.englandtechnologies.vaultApp.api.SlotBackupFailedException;
 import net.englandtechnologies.vaultApp.api.VaultApi;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -51,15 +52,6 @@ public final class VaultService {
      * @param offline  the answer comes from the local copy because the server could not be reached
      */
     public record Status(boolean hasVault, boolean unlocked, boolean offline) {
-    }
-
-    /** The dated copy of the old key slots, which must exist before the server's slots are replaced, could not be made. Nothing was changed. */
-    public static final class BackupFailedException extends RuntimeException {
-        private static final long serialVersionUID = 1L;
-
-        public BackupFailedException(Throwable cause) {
-            super("A copy of the old key slots could not be saved, so nothing was changed.", cause);
-        }
     }
 
     /** The slots could not be opened because the account has no vault yet. */
@@ -615,7 +607,7 @@ public final class VaultService {
      * password slot. Every other slot (the recovery slot above all) is carried unchanged.
      *
      * <p>Before anything is sent, the old slots are copied to a dated file next to the saved copy and the copy is read back and compared
-     * ({@link VaultCache#backUpSlots}); if that fails nothing is changed ({@link BackupFailedException}). The server asks for the password as
+     * ({@link VaultCache#backUpSlots}); if that fails nothing is changed ({@link SlotBackupFailedException}). The server asks for the password as
      * a proof, so a mistyped password is refused there and cannot lock anyone out. An existing password slot that cannot be read at all
      * (a newer format) is never replaced, and neither is a vault whose slots hold a different vault key generation than the one open here.</p>
      *
@@ -623,7 +615,7 @@ public final class VaultService {
      *
      * @return true if the password slot was replaced, false if the password already opened it (nothing was changed)
      * @throws IllegalStateException (as the cause of the failed future) if the vault is not open
-     * @throws BackupFailedException (as the cause) if the copy of the old slots could not be saved
+     * @throws SlotBackupFailedException (as the cause) if the copy of the old slots could not be saved
      * @throws ApiException          INVALID_CREDENTIALS for a wrong password, VAULT_CONFLICT if the slots changed since they were read
      */
     public CompletableFuture<Boolean> repairPasswordSlot(Session session, char[] password) {
@@ -658,6 +650,20 @@ public final class VaultService {
             result = CompletableFuture.failedFuture(e);
         }
         return result.whenComplete((v, error) -> Arrays.fill(password, '\0'));
+    }
+
+    /**
+     * Makes the dated, verified copy of key slots that are about to be replaced (the same copy as before a repair). Used by a password change
+     * that has to take the vault key from the recovery slot.
+     *
+     * @param reason lower case letters and dashes, for the file name
+     * @throws IOException if the copy could not be written or does not read back the same
+     */
+    public void backUpSlots(Session session, byte[] salt, net.englandtechnologies.crypto.KdfParameters params, int version,
+                            VaultSlots slots, String reason) throws IOException {
+        String name = cache.backUpSlots(new VaultCache.Entry(session.user().id(), session.user().username(), salt, params, version,
+                slots.revision(), slots.slots()), reason, java.time.Instant.now());
+        log.info("The old key slots were copied to {} before they were replaced.", name);
     }
 
     private record PreparedRepair(boolean unchanged, List<KeySlot> slots, int revision, String authKeyText, Prelogin pre) {
@@ -704,7 +710,7 @@ public final class VaultService {
                 String name = cache.backUpSlots(before, "repair", java.time.Instant.now());
                 log.info("The old key slots were copied to {} before the password slot was replaced.", name);
             } catch (IOException e) {
-                throw new BackupFailedException(e);
+                throw new SlotBackupFailedException(e);
             }
             return new PreparedRepair(false, List.copyOf(slots), current.revision(), keys.authKeyText(), pre);
         } catch (IllegalArgumentException | IllegalStateException e) {
