@@ -46,6 +46,7 @@ public final class Messages {
             case BINDING_REJECTED -> "The server did not accept this computer's proof for the request. Sign in again. If it keeps happening, check the server address.";
             case SERVER_ID_MISMATCH -> "The server named itself differently from the address this program is set to use, so nothing was sent. Check the server address.";
             case SCHEME_PINS_DAMAGED -> "The program's record of which accounts use the newer sign-in is damaged, so for your safety it will not use the old sign-in. Sign in again to reset it.";
+            case KDF_PINS_DAMAGED -> "The program's record of how your passwords were protected is damaged, so for your safety it will not continue. Sign out and sign in again to reset it.";
             case SCHEME_DOWNGRADE -> "This account has signed in with the newer sign-in method, and the server now offers only the old one. For your safety the program will not use it. Contact your administrator.";
             case PROTOCOL, USE_DPOP_NONCE -> "The server sent an unexpected response.";
         };

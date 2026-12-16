@@ -21,9 +21,15 @@ with the old login.
   damaged the program tells you, and replaces it only if you agree; sessions tied to the old key then stop working.
 - **If the program's record of which accounts use the new sign-in is damaged** (`scheme-pins.json`), it refuses the old sign-in for every
   account and asks before resetting the record.
+- **If the program's record of how your passwords were protected is damaged** (`kdf-pins.json`), it refuses to sign in or change a password
+  until you reset it, and tells you what a reset costs. Before, a damaged file was silently treated as empty. An empty or cut-short
+  `scheme-pins.json` or `kdf-pins.json` now counts as damaged too.
 - A computer whose clock is more than a minute wrong cannot sign in; the program says to check the clock.
 
 ### Added
+- **Accounts that sign in with a passkey alone can move to the new sign-in.** After the passkey sign-in the program asks for the password once
+  (and an authenticator code if the account has one; three tries at most; "Not Now" is allowed). Before, such accounts were never upgraded.
+  A second computer also learns from the server that the account is already on the new sign-in. Needs server 3.2.0 or later.
 - Creating an account (yourself, or as an administrator) uses the new sign-in from the start; the old registration is used only for a server
   that does not have it.
 - Signing in with a passkey alone now shows a code that you type in the browser, and the browser page says when and from which network the

@@ -58,6 +58,8 @@ public class ApiException extends RuntimeException {
         SCHEME_DOWNGRADE,
         /** The saved record of which accounts use the v2 login is unreadable: the old login is refused everywhere until the person resets it. */
         SCHEME_PINS_DAMAGED,
+        /** The saved record of the password-protection settings each account had is unreadable: sign-in and password changes are refused until the person resets it. */
+        KDF_PINS_DAMAGED,
         /** 401 use_dpop_nonce. Handled inside the client by one retry; it only reaches a caller if the retry failed too. */
         USE_DPOP_NONCE,
         /** The server answered, but not in the way the contract says (or sent unsafe parameters). */

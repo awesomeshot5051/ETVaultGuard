@@ -71,6 +71,11 @@ public final class LoginService {
         api.schemePins().reset();
     }
 
+    /** The person's explicit decision to start the record of password-protection settings again, after it was found damaged. */
+    public void resetKdfPins() {
+        api.guard().resetPins();
+    }
+
     private ApiException damagedPins() {
         try {
             api.schemePins().requireReadable();
@@ -320,6 +325,8 @@ public final class LoginService {
         WRONG_CODE,
         /** Too many wrong codes: the upgrade was cancelled and the keys wiped. The sign-in stands on the old login. */
         GAVE_UP,
+        /** The password (or the code that goes with it) was not accepted by the server. Another try is allowed, up to the cap. */
+        WRONG_CREDENTIALS,
         /** There is nothing to upgrade (already on v2, or the server has no v2 login). */
         NOT_APPLICABLE,
         /** It did not work. The sign-in stands as it was; the next sign-in tries again. */
@@ -421,6 +428,119 @@ public final class LoginService {
             }
             log.warn("The login upgrade did not complete ({}); the sign-in stands as it was.", failure.kind());
             finish(use);
+            return new UpgradeOutcome(UpgradeStatus.FAILED, null);
+        });
+    }
+
+    // ------------------------------------------------------------------ the upgrade of an account that signed in without its password
+
+    /** What to ask the person after a sign-in that did not use the password (a passkey alone). */
+    public enum PasswordUpgradeOffer {
+        /** Nothing: the account is on v2 already, or the server cannot say, or it cannot be upgraded now. */
+        NONE,
+        /** The account is on the old login: ask for the password once. */
+        ASK_PASSWORD,
+        /** The same, and the account has an authenticator app: the server also wants a fresh code. */
+        ASK_PASSWORD_AND_CODE
+    }
+
+    /** Wrong passwords (or codes) typed for this upgrade: each one counts against the account on the server, so the third one ends it. */
+    private final java.util.concurrent.atomic.AtomicInteger passwordUpgradeFailures = new java.util.concurrent.atomic.AtomicInteger();
+
+    /**
+     * Called after a sign-in that never used the password login (so the automatic upgrade could not run). Asks the server which scheme
+     * the account is on, and remembers what it says when it is the newer one: that is how a second computer learns, and a pin only goes
+     * up. Never fails and never holds the sign-in back: any problem is {@link PasswordUpgradeOffer#NONE}.
+     */
+    public CompletableFuture<PasswordUpgradeOffer> offerPasswordUpgrade(Session session) {
+        passwordUpgradeFailures.set(0);
+        String username = session.user().username();
+        return api.call("GET", "/v1/account/security", session.token(), null).handle((node, error) -> {
+            if (error != null) {
+                return PasswordUpgradeOffer.NONE;
+            }
+            switch (node.path("loginScheme").asString("")) {
+                case "V2" -> api.schemePins().raise(username, SchemePins.State.V2);
+                case "V2_PENDING" -> api.schemePins().raise(username, SchemePins.State.V2_PENDING);
+                case "V1" -> {
+                    // A pin is never lowered by what a server says: an account this computer knows is on v2 is not offered the old login.
+                    if (!api.schemePins().damaged() && !api.schemePins().isV2(username)) {
+                        return node.path("totpEnabled").asBoolean(false) ? PasswordUpgradeOffer.ASK_PASSWORD_AND_CODE
+                                : PasswordUpgradeOffer.ASK_PASSWORD;
+                    }
+                }
+                default -> {
+                    // A server that does not say: nothing to offer.
+                }
+            }
+            return PasswordUpgradeOffer.NONE;
+        });
+    }
+
+    /**
+     * Moves the signed-in account to the v2 login with the password the person types now, for an account that signed in with a passkey
+     * alone. The same request as the automatic upgrade ({@code /v2/auth/upgrade}: the old proof of the password, and the new key signing
+     * for this request), but with no v2 sign-in afterwards, because the server refuses the password logins for such an account. The server
+     * finishes the move at the first right v2 proof of the password, which the next sensitive action makes.
+     *
+     * <p>Takes ownership of {@code password} and wipes it. At most {@value #MAX_WRONG_CODES} wrong tries per offer: each one counts against
+     * the account on the server.</p>
+     *
+     * @param mfaMethod {@code totp} or {@code recovery}, or null when the offer did not ask for a code
+     */
+    public CompletableFuture<UpgradeOutcome> upgradeWithPassword(Session session, char[] password, String mfaMethod, String mfaCode) {
+        String username = session.user().username();
+        CompletableFuture<UpgradeOutcome> result;
+        try {
+            api.schemePins().requireReadable(); // the old proof of the password is an old-login credential
+            if (api.schemePins().isV2(username)) {
+                result = CompletableFuture.completedFuture(new UpgradeOutcome(UpgradeStatus.NOT_APPLICABLE, null));
+            } else if (passwordUpgradeFailures.get() >= MAX_WRONG_CODES) {
+                result = CompletableFuture.completedFuture(new UpgradeOutcome(UpgradeStatus.GAVE_UP, null));
+            } else {
+                result = registerWithPassword(session, username, password, mfaMethod, mfaCode);
+            }
+        } catch (RuntimeException e) {
+            result = CompletableFuture.failedFuture(e);
+        }
+        return result.whenComplete((outcome, error) -> Arrays.fill(password, '\0'));
+    }
+
+    private CompletableFuture<UpgradeOutcome> registerWithPassword(Session session, String username, char[] password, String mfaMethod,
+                                                                   String mfaCode) {
+        return api.beginUpgrade(session.token()).thenCompose(begin -> {
+            V2Signer.check(api, username, begin);
+            return CompletableFuture.supplyAsync(() -> derive(password, new Prelogin(begin.salt(), begin.params(), begin.kdfVersion())),
+                    cryptoExecutor).thenCompose(keys -> {
+                try {
+                    byte[] publicKey;
+                    byte[] signature;
+                    try (SigningKey key = SigningKey.fromSeed(keys.signSeedCopy())) {
+                        publicKey = key.publicKey();
+                        signature = V2Signer.sign(LoginTranscript.Purpose.REGISTER, key, begin.serverId(), begin.username(),
+                                begin.challenge(), publicKey, V2Signer.sessionThumbprint(api, session), begin.salt(), V2Signer.kdfOf(begin));
+                    }
+                    return api.upgrade(session.token(), keys.authKeyText(), publicKey, begin.challenge(), signature, mfaMethod, mfaCode)
+                            .whenComplete((done, error) -> keys.close());
+                } catch (RuntimeException e) {
+                    keys.close();
+                    throw e;
+                }
+            }).thenApply(done -> begin);
+        }).handle((begin, error) -> {
+            if (error == null) {
+                // The server checked the old proof made with these settings, so they are the account's real ones.
+                api.guard().remember(username, begin.params(), begin.kdfVersion());
+                api.schemePins().raise(username, SchemePins.State.V2_PENDING);
+                passwordUpgradeFailures.set(0);
+                return new UpgradeOutcome(UpgradeStatus.UPGRADED, null);
+            }
+            ApiException failure = unwrap(error);
+            if (failure.kind() == ApiException.Kind.INVALID_CREDENTIALS) {
+                return passwordUpgradeFailures.incrementAndGet() >= MAX_WRONG_CODES
+                        ? new UpgradeOutcome(UpgradeStatus.GAVE_UP, null) : new UpgradeOutcome(UpgradeStatus.WRONG_CREDENTIALS, null);
+            }
+            log.warn("The login upgrade with a typed password did not complete ({}).", failure.kind());
             return new UpgradeOutcome(UpgradeStatus.FAILED, null);
         });
     }

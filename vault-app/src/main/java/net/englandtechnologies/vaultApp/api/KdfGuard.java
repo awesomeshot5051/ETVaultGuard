@@ -16,6 +16,10 @@ import java.util.Optional;
  * <li>The pin ({@link KdfPins}): never weaker than this computer last saw for the account, unless the person says so.</li>
  * </ol>
  *
+ * <p>With the pin file unreadable ({@link KdfPins#damaged()}) both pin-based checks refuse with
+ * {@link ApiException.Kind#KDF_PINS_DAMAGED} until the person resets it ({@link #resetPins}): nothing is known about what the account
+ * used before, and guessing "nothing" would silently remove the protection for every account.</p>
+ *
  * <p>An account is pinned only after something proved the settings were real: the server accepted the key (sign-in), the
  * vault's wrapped key opened, or the person created the account or changed the password with them. The first time an
  * account is seen there is no pin, so the floor is all that protects it, which is why the floor is not low.</p>
@@ -47,8 +51,10 @@ public final class KdfGuard {
      * Checks the settings the server returned for an account, before anything is derived.
      *
      * @throws KdfRejectedException if they are below the floor, of an unknown version, or weaker than the pin
+     * @throws ApiException KDF_PINS_DAMAGED if the saved pins cannot be read
      */
     public void checkPrelogin(String username, Prelogin pre) {
+        requirePinsReadable();
         floor(username, pre.params(), pre.version());
         Optional<KdfPins.Pin> pin = pinFor(username);
         if (pin.isPresent() && KdfPolicy.isWeaker(pre.params(), pin.get().params())) {
@@ -69,6 +75,7 @@ public final class KdfGuard {
      * account has now.
      */
     public void checkNewPassword(String username, KdfDefaults defaults) {
+        requirePinsReadable();
         floor(username, defaults.params(), defaults.version());
         Optional<KdfPins.Pin> pin = pinFor(username);
         if (pin.isPresent() && KdfPolicy.isWeaker(defaults.params(), pin.get().params())) {
@@ -98,6 +105,24 @@ public final class KdfGuard {
     public void acceptWeaker(String username, KdfParameters params, int version) {
         if (pins != null) {
             pins.put(KdfPins.key(serverUrl, username), new KdfPins.Pin(params.iterations(), params.memoryKiB(), params.parallelism(), version));
+        }
+    }
+
+    /** @return true if the saved pins are unreadable and every sign-in is refused until {@link #resetPins} */
+    public boolean pinsDamaged() {
+        return pins != null && pins.damaged();
+    }
+
+    /** The person's explicit decision to start the pins again after they were found damaged. */
+    public void resetPins() {
+        if (pins != null) {
+            pins.reset();
+        }
+    }
+
+    private void requirePinsReadable() {
+        if (pins != null) {
+            pins.requireReadable();
         }
     }
 

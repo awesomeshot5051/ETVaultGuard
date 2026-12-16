@@ -153,9 +153,15 @@ public final class SchemePins {
         }
         try {
             JsonNode root = mapper.readTree(Files.readString(file, StandardCharsets.UTF_8));
-            for (Map.Entry<String, JsonNode> e : root.path("accounts").properties()) {
-                memory.put(e.getKey(), State.valueOf(e.getValue().asString()));
+            // An empty or cut-short file reads as "nothing here", not as an error, so the shape is demanded explicitly.
+            if (root == null || !root.isObject() || root.path("format").asInt(-1) != 1 || !root.path("accounts").isObject()) {
+                throw new IllegalArgumentException("not a scheme record");
             }
+            Map<String, State> read = new java.util.HashMap<>();
+            for (Map.Entry<String, JsonNode> e : root.path("accounts").properties()) {
+                read.put(e.getKey(), State.valueOf(e.getValue().asString()));
+            }
+            memory.putAll(read);
         } catch (IOException | RuntimeException e) {
             memory.clear();
             damaged = true;

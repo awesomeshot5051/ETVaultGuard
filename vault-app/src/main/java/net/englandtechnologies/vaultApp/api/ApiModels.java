@@ -291,10 +291,11 @@ public final class ApiModels {
      * @param email             the address on the account, or null
      * @param emailAvailable    the server can send the verification code
      * @param passkeysAvailable the server is set up for passkeys
+     * @param loginScheme       {@code V1}, {@code V2_PENDING} or {@code V2}, or "" from a server that does not say
      */
     public record SecurityStatus(String email, boolean emailVerified, boolean emailAvailable, boolean totpEnabled,
                                  int recoveryCodesLeft, boolean passkeysAvailable, List<PasskeyInfo> passkeys,
-                                 boolean mfaRequired, boolean passkeyLogin, boolean passkeyLoginAllowed) {
+                                 boolean mfaRequired, boolean passkeyLogin, boolean passkeyLoginAllowed, String loginScheme) {
         public boolean hasSecondFactor() {
             return totpEnabled || !passkeys.isEmpty();
         }

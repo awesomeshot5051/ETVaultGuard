@@ -88,6 +88,17 @@ class SchemePinsAndOriginTest {
     }
 
     @Test
+    void anEmptyOrWrongShapedFileIsDamagedNotAnEmptyRecord() throws Exception {
+        Path file = dir.resolve("scheme-pins.json");
+        for (String content : new String[]{"", "  \n", "{}", "[]", "{\"format\":1}", "{\"format\":2,\"accounts\":{}}", "{\"format\":1,\"accounts\":[]}"}) {
+            Files.writeString(file, content);
+            assertTrue(SchemePins.inFile(file, "https://api.example.net").damaged(), "should be damaged: '" + content + "'");
+        }
+        Files.writeString(file, "{\"format\":1,\"accounts\":{}}");
+        assertFalse(SchemePins.inFile(file, "https://api.example.net").damaged(), "a valid empty record is not damage");
+    }
+
+    @Test
     void theOriginAndHostComeFromTheConfiguredAddress() {
         assertEquals("https://api.example.net", ServerOrigin.of("https://API.Example.NET/").origin());
         assertEquals("https://api.example.net", ServerOrigin.of("https://api.example.net:443").origin());

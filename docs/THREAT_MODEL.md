@@ -71,7 +71,14 @@ What changed, and what did not:
   client signs in with v2 right after the upgrade; if that fails the window stays open until the next sign-in. After the first v2
   sign-in the old hash is kept for 14 days for rollback and then cleared; a password change clears it at once and ends the rollback.
   A hostile server can claim an account is still on the old login the first time a computer sees it; after that the client refuses.
-- **Passkey-only accounts are never upgraded**, because they never use the password login that triggers the upgrade.
+- **Passkey-only accounts are upgraded from the passkey session, with the password typed once.** They never use the password login that
+  triggers the automatic upgrade, so after a passkey sign-in the client asks the server which scheme the account is on and, for `V1`,
+  asks for the password (and an authenticator code if the account has one), at most three tries. "Not now" is allowed: the account then stays
+  on the old login, and **with `v1-login.enabled=false` it can no longer do any sensitive action** (no auth key is accepted), so upgrade
+  such accounts before turning the old login off. The account stays `V2_PENDING` until its first right v2 proof of the password (the next
+  sensitive action), because it can never make a v2 sign-in; until then its old hash is kept and the rollback window has not started.
+  A second computer learns the scheme from the server's answer, and a hostile server can still claim `V1` the first time a computer sees
+  an account (the usual limit); it can never lower what the computer already knows.
 - **Sign-in with a passkey alone** can be started by anyone. The approver types a code shown only in the starting app, and is told when
   and from which coarse network it was requested, and which account it is for. A person who is talked into typing the attacker's code
   and confirming still gives the attacker a session, **bound to the attacker's key**. The server cannot see that the person did not
@@ -80,8 +87,14 @@ What changed, and what did not:
 - **Not yet verified in production:** that Cloudflare passes `DPoP`, `Content-Digest`, `Authorization: DPoP` and `Date` unchanged (only
   `DPoP-Nonce` is confirmed so far), and that it does not rewrite the request path. The key-file permission code for Windows and macOS
   has never been run.
-- **A damaged `scheme-pins.json` fails closed** (no old login for any account until the person resets it). `kdf-pins.json` does not: a
-  file that cannot be read is treated as empty, so the client then has only its fixed floor to compare a server's settings with.
+- **A damaged `scheme-pins.json` fails closed** (no old login for any account until the person resets it). **So does a damaged
+  `kdf-pins.json`**: sign-in and password changes are refused for every account until the person resets it, because the alternative is to
+  forget every pin and compare a server's settings with the fixed floor alone. "Damaged" includes a file that is empty, cut short, of
+  another shape, or has one impossible number. The damaged file is never overwritten by anything but that reset. A reset (or deleting
+  the file) starts every account at the floor again, so it is the same state as a new computer: until each account signs in again, a
+  server could offer weaker settings than before without the client noticing, as long as they are above the floor. Both files are plain
+  files: someone who can edit files on the computer can still edit a pin down, and the program cannot tell a deleted file from a new
+  computer.
 
 ## What the server cannot enforce
 

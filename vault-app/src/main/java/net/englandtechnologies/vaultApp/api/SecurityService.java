@@ -46,7 +46,7 @@ public final class SecurityService {
                     node.path("totpEnabled").asBoolean(false), node.path("recoveryCodesLeft").asInt(0),
                     node.path("passkeysAvailable").asBoolean(false), Collections.unmodifiableList(keys),
                     node.path("mfaRequired").asBoolean(false), node.path("passkeyLogin").asBoolean(false),
-                    node.path("passkeyLoginAllowed").asBoolean(false));
+                    node.path("passkeyLoginAllowed").asBoolean(false), node.path("loginScheme").asString(""));
         });
     }
 

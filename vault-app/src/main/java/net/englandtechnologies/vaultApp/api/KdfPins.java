@@ -15,7 +15,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.text.Normalizer;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -28,7 +27,13 @@ import java.util.Optional;
  * <p>This is what lets the client notice a server that suddenly asks for weaker settings (a downgrade attack, or an
  * administrator's change). It is keyed by server and account name, because the account's id is not known before sign-in.
  * It is a plain file: it protects against the server and the network, not against someone who can edit files on this
- * computer. A file that cannot be read is treated as empty, which falls back to the client's fixed floor.</p>
+ * computer.</p>
+ *
+ * <p><b>A file that cannot be read fails closed.</b> It is not treated as empty (that would silently drop every pin and leave only the
+ * fixed floor, which a downgrade can sit just above). The pins are marked {@linkplain #damaged() damaged}, and until the person resets
+ * them ({@link #reset}) {@link KdfGuard} refuses every sign-in and password change: {@link #requireReadable} throws
+ * {@link ApiException.Kind#KDF_PINS_DAMAGED}. The damaged file is not overwritten by anything but that explicit reset. "Cannot be read"
+ * includes a file that is empty or cut short, that is not the expected shape, or that holds one impossible number.</p>
  */
 public final class KdfPins {
 
@@ -45,6 +50,9 @@ public final class KdfPins {
 
     private final Path file;
     private final JsonMapper mapper = JsonMapper.builder().build();
+    private final Map<String, Pin> memory = new LinkedHashMap<>();
+    private boolean loaded;
+    private boolean damaged;
 
     /**
      * @param file where the pins are kept (created when the first one is saved)
@@ -63,43 +71,89 @@ public final class KdfPins {
     }
 
     public synchronized Optional<Pin> get(String key) {
-        Map<String, Pin> all = load();
-        return Optional.ofNullable(all.get(key));
+        load();
+        return Optional.ofNullable(memory.get(key));
     }
 
+    /**
+     * Keeps a pin for this run, and in the file unless the file is damaged (a damaged file is replaced only by {@link #reset}).
+     */
     public synchronized void put(String key, Pin pin) {
-        Map<String, Pin> all = load();
-        all.put(key, pin);
-        save(all);
+        load();
+        memory.put(key, pin);
+        save();
+    }
+
+    /** @return true if the saved file exists but cannot be read, so nothing is known about any account */
+    public synchronized boolean damaged() {
+        load();
+        return damaged;
+    }
+
+    /**
+     * Called before anything that compares a server's settings with what this computer saw before.
+     *
+     * @throws ApiException KDF_PINS_DAMAGED while the saved file is unreadable
+     */
+    public void requireReadable() {
+        if (damaged()) {
+            throw new ApiException(ApiException.Kind.KDF_PINS_DAMAGED,
+                    "The saved record of password-protection settings is damaged. Nothing is derived or sent until it is reset.");
+        }
+    }
+
+    /**
+     * The person's explicit decision to start the record again, after it was found damaged. Every pin is gone, so every account is
+     * checked against the fixed floor alone until it next signs in. Writes a new, valid file.
+     */
+    public synchronized void reset() {
+        loaded = true;
+        damaged = false;
+        memory.clear();
+        save();
     }
 
     // ------------------------------------------------------------------ the file
 
-    private Map<String, Pin> load() {
-        Map<String, Pin> pins = new LinkedHashMap<>();
+    private void load() {
+        if (loaded) {
+            return;
+        }
+        loaded = true;
         if (!Files.isRegularFile(file)) {
-            return pins;
+            return; // no file at all is a new computer, not damage
         }
         try {
             JsonNode root = mapper.readTree(Files.readString(file, StandardCharsets.UTF_8));
-            Iterator<Map.Entry<String, JsonNode>> it = root.path("pins").properties().iterator();
-            while (it.hasNext()) {
-                Map.Entry<String, JsonNode> e = it.next();
+            // An empty or cut-short file reads as "nothing here", not as an error, so the shape is demanded explicitly.
+            if (root == null || !root.isObject() || root.path("format").asInt(-1) != 1 || !root.path("pins").isObject()) {
+                throw new IllegalArgumentException("not a pin file");
+            }
+            Map<String, Pin> read = new LinkedHashMap<>();
+            for (Map.Entry<String, JsonNode> e : root.path("pins").properties()) {
                 JsonNode n = e.getValue();
+                if (!n.path("iterations").isInt() || !n.path("memoryKiB").isInt() || !n.path("parallelism").isInt()
+                        || !n.path("version").isInt()) {
+                    throw new IllegalArgumentException("a pin is incomplete");
+                }
                 Pin pin = new Pin(n.path("iterations").asInt(), n.path("memoryKiB").asInt(), n.path("parallelism").asInt(),
                         n.path("version").asInt());
                 pin.params(); // validates the ranges
-                pins.put(e.getKey(), pin);
+                read.put(e.getKey(), pin);
             }
+            memory.putAll(read);
         } catch (IOException | RuntimeException e) {
-            // Damaged or from somewhere else: behave as if there were no pins. The fixed floor still applies.
-            log.warn("The saved password-protection settings could not be read and are ignored: {}", e.toString());
-            return new LinkedHashMap<>();
+            memory.clear();
+            damaged = true;
+            log.warn("The saved password-protection settings could not be read: {}. Sign-in is refused until they are reset.", e.toString());
         }
-        return pins;
     }
 
-    private void save(Map<String, Pin> pins) {
+    private void save() {
+        if (damaged) {
+            return; // a damaged file is replaced only by an explicit reset, never by a pin that happens to be raised
+        }
+        Map<String, Pin> pins = memory;
         ObjectNode root = mapper.createObjectNode().put("format", 1);
         ObjectNode all = root.putObject("pins");
         for (Map.Entry<String, Pin> e : pins.entrySet()) {

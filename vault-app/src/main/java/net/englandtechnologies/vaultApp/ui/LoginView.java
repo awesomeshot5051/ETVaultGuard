@@ -88,7 +88,8 @@ final class LoginView {
             b.setVisible(false);
             b.setManaged(false);
         }
-        passkeyButton.setOnAction(e -> new PasskeySignInDialog(passkeyButton.getScene().getWindow(), loginService, browser, onSuccess).showAndWait());
+        passkeyButton.setOnAction(e -> new PasskeySignInDialog(passkeyButton.getScene().getWindow(), loginService, browser,
+                session -> offerPasswordUpgrade(session, onSuccess)).showAndWait());
 
         VBox root = new VBox(10, title, userLabel, usernameField, passLabel, passwordField, message, progress,
                 loginButton, passkeyButton, createAccountButton);
@@ -200,6 +201,75 @@ final class LoginView {
         }));
     }
 
+    /**
+     * A sign-in with a passkey alone never used the password, so the account cannot move to the newer sign-in by itself. If the server
+     * says it is still on the old one, the password is asked for once. Never holds the sign-in back: "Not Now", too many wrong tries,
+     * a server that cannot say, or any failure all end in the same place, signed in, and the offer comes again at the next passkey sign-in.
+     */
+    private void offerPasswordUpgrade(Session session, Consumer<Session> next) {
+        loginService.offerPasswordUpgrade(session).whenComplete((offer, error) -> Platform.runLater(() -> {
+            if (error != null || offer == null || offer == LoginService.PasswordUpgradeOffer.NONE) {
+                next.accept(session);
+                return;
+            }
+            askPasswordForUpgrade(session, offer == LoginService.PasswordUpgradeOffer.ASK_PASSWORD_AND_CODE, null, next);
+        }));
+    }
+
+    private void askPasswordForUpgrade(Session session, boolean needsCode, String note, Consumer<Session> next) {
+        javafx.scene.control.Dialog<javafx.scene.control.ButtonType> dialog = new javafx.scene.control.Dialog<>();
+        dialog.initOwner(scene.getWindow());
+        dialog.setTitle("Move to the Newer Sign-In");
+        dialog.setHeaderText("Enter your password once to finish moving this account to the newer sign-in");
+        Label explanation = new Label("You signed in with a passkey, so this program has not seen your password. The newer sign-in needs it "
+                + "once, here. Only a value worked out from it is sent, and the password is not kept. You can do this later.");
+        explanation.setWrapText(true);
+        explanation.setMaxWidth(380);
+        PasswordField passwordInput = new PasswordField();
+        passwordInput.setPromptText("Password");
+        TextField codeInput = new TextField();
+        codeInput.setPromptText("Authenticator code (a recovery code also works)");
+        VBox content = new VBox(8, explanation);
+        if (note != null) {
+            Label noteLabel = new Label(note);
+            noteLabel.setWrapText(true);
+            noteLabel.setMaxWidth(380);
+            content.getChildren().add(noteLabel);
+        }
+        content.getChildren().add(passwordInput);
+        if (needsCode) {
+            content.getChildren().add(codeInput);
+        }
+        dialog.getDialogPane().setContent(content);
+        javafx.scene.control.ButtonType later = new javafx.scene.control.ButtonType("Not Now", javafx.scene.control.ButtonBar.ButtonData.CANCEL_CLOSE);
+        javafx.scene.control.ButtonType go = new javafx.scene.control.ButtonType("Move Account", javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().setAll(later, go);
+        Alerts.style(dialog);
+        Platform.runLater(passwordInput::requestFocus);
+        boolean chosen = dialog.showAndWait().filter(b -> b == go).isPresent();
+        char[] password = passwordInput.getText().toCharArray();
+        passwordInput.clear();
+        String code = needsCode ? codeInput.getText().trim() : "";
+        if (!chosen || password.length == 0 || (needsCode && code.isEmpty())) {
+            java.util.Arrays.fill(password, '\0');
+            next.accept(session);
+            return;
+        }
+        String method = !needsCode ? null : code.matches("\\d{6}") ? "totp" : "recovery";
+        loginService.upgradeWithPassword(session, password, method, needsCode ? code : null).whenComplete((outcome, error) -> Platform.runLater(() -> {
+            if (error == null && outcome != null && outcome.status() == LoginService.UpgradeStatus.WRONG_CREDENTIALS) {
+                askPasswordForUpgrade(session, needsCode, "That password" + (needsCode ? " or code" : "") + " was not accepted.", next);
+                return;
+            }
+            if (outcome != null && outcome.status() == LoginService.UpgradeStatus.GAVE_UP) {
+                showMessage("Too many tries were not accepted, so the move was cancelled. You are signed in, and it will be offered again next time.", true);
+            } else if (error != null || outcome == null || outcome.status() == LoginService.UpgradeStatus.FAILED) {
+                showMessage("The account could not be moved to the newer sign-in now. You are signed in, and it will be offered again next time.", true);
+            }
+            next.accept(session);
+        }));
+    }
+
     private void submit() {
         String username = usernameField.getText().trim();
         if (username.isEmpty() || passwordField.getText().isEmpty()) {
@@ -230,9 +300,41 @@ final class LoginView {
                 askToResetSchemePins();
                 return;
             }
+            if (cause instanceof ApiException damaged && damaged.kind() == ApiException.Kind.KDF_PINS_DAMAGED) {
+                askToResetKdfPins();
+                return;
+            }
             showMessage(messageFor(cause), true);
             passwordField.requestFocus();
         }));
+    }
+
+    /**
+     * The record of what password protection each account had could not be read. Nothing was derived or sent, and nothing is until the
+     * person resets it. They are told what that costs: until each account signs in again, a server can ask for weaker settings than before
+     * and this program will compare them only with its fixed floor.
+     */
+    private void askToResetKdfPins() {
+        javafx.scene.control.ButtonType keep = new javafx.scene.control.ButtonType("Do Not Reset", javafx.scene.control.ButtonBar.ButtonData.CANCEL_CLOSE);
+        javafx.scene.control.ButtonType reset = new javafx.scene.control.ButtonType("Reset the Record", javafx.scene.control.ButtonBar.ButtonData.OTHER);
+        javafx.scene.control.Alert alert = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.WARNING);
+        alert.initOwner(scene.getWindow());
+        alert.setTitle("Password Protection Record Damaged");
+        alert.setHeaderText("The program lost track of how your passwords were protected");
+        alert.setContentText("For your safety the program will not sign in while this record is damaged. If you reset the record, it starts "
+                + "empty: until each account signs in again, a server could ask for weaker password protection than before without this "
+                + "program noticing, as long as it is above the program's fixed minimum. Reset it only if you trust this server.");
+        alert.getButtonTypes().setAll(keep, reset);
+        ((Button) alert.getDialogPane().lookupButton(keep)).setDefaultButton(true);
+        ((Button) alert.getDialogPane().lookupButton(reset)).setDefaultButton(false);
+        Alerts.style(alert);
+        if (alert.showAndWait().filter(b -> b == reset).isPresent()) {
+            loginService.resetKdfPins();
+            showMessage("The record was reset. Sign in again.", false);
+        } else {
+            showMessage("Sign-in stays refused until the record is reset.", true);
+        }
+        passwordField.requestFocus();
     }
 
     /**
@@ -320,6 +422,7 @@ final class LoginView {
             case BINDING_REJECTED -> "The server did not accept this computer's proof. Try again; if it keeps happening, check the server address.";
             case SERVER_ID_MISMATCH -> "The server named itself differently from the configured address, so nothing was sent. Check the server address.";
             case SCHEME_PINS_DAMAGED -> "The program's record of which accounts use the newer sign-in is damaged, so the old sign-in is refused.";
+            case KDF_PINS_DAMAGED -> "The program's record of how your passwords were protected is damaged, so sign-in is refused until it is reset.";
             case SCHEME_DOWNGRADE -> "This account used the newer sign-in before and the server now offers only the old one, so the program refuses to sign in. Contact your administrator.";
             case INVALID_SESSION, PROTOCOL, USE_DPOP_NONCE, FORBIDDEN, USERNAME_TAKEN, EMAIL_TAKEN, UNSUPPORTED, PERMISSION_EXISTS, TEMPLATE_EXISTS, REGISTRATION_CLOSED,
                  VAULT_CONFLICT, VAULT_SLOT_REQUIRED, KDF_REJECTED ->

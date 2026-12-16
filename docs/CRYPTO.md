@@ -126,7 +126,8 @@ The `.etvg` format. Numbers are big endian.
   password.
 - **What the server says is checked before it is used.** Before a key is derived, the settings the server returns must be at or above
   the client's floor (3 passes, 64 MiB), of a known version, and not weaker than this computer last saw for the account (pinned in
-  `kdf-pins.json`, per server and account, updated only after something proved the settings were real). A refusal happens before
+  `kdf-pins.json`, per server and account, updated only after something proved the settings were real; a file that cannot be read stops
+  every sign-in and password change until the person resets it, instead of being treated as empty). A refusal happens before
   anything is derived, so nothing is sent. The vault key data is compared with the copy saved here: a lower revision, or different
   data under the same revision, is refused. See [THREAT_MODEL.md](THREAT_MODEL.md). Not done on purpose: putting the settings into the
   slot's associated data (Argon2's output already depends on every setting, so a wrong one cannot open the slot) and a MAC over the
