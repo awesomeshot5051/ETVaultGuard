@@ -44,6 +44,79 @@ class VaultCacheTest {
         assertEquals(entry(4).slots(), back.slots());
     }
 
+    private static final java.time.Instant AT = java.time.Instant.parse("2026-12-16T20:00:00.123Z");
+
+    @Test
+    void aBackupIsADatedOwnerOnlyCopyThatLeavesTheCurrentCopyAlone(@TempDir Path dir) throws IOException {
+        VaultCache cache = new VaultCache(dir);
+        cache.save(entry(7));
+
+        String name = cache.backUpSlots(entry(4), "repair", AT);
+
+        assertEquals("slots-before-repair-20261216-200000123.json", name);
+        Path file = dir.resolve(ID).resolve(name);
+        assertTrue(Files.isRegularFile(file));
+        if (Files.getFileStore(file).supportsFileAttributeView("posix")) {
+            assertEquals("rw-------", java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+        }
+        assertTrue(Files.readString(file).contains("\"revision\":4"), "the copy holds the revision that was replaced");
+        assertEquals(7, cache.load(ID).orElseThrow().revision(), "the current copy is not touched");
+    }
+
+    @Test
+    void aBackupNeverOverwritesAnEarlierOne(@TempDir Path dir) throws IOException {
+        VaultCache cache = new VaultCache(dir);
+        String first = cache.backUpSlots(entry(4), "repair", AT);
+        String before = Files.readString(dir.resolve(ID).resolve(first));
+        assertThrows(IOException.class, () -> cache.backUpSlots(entry(5), "repair", AT));
+        assertEquals(before, Files.readString(dir.resolve(ID).resolve(first)), "the first copy is untouched");
+        String later = cache.backUpSlots(entry(5), "repair", AT.plusMillis(1));
+        assertTrue(!later.equals(first));
+    }
+
+    @Test
+    void aBackupReasonIsOnlyLowerCaseLettersAndDashes(@TempDir Path dir) {
+        VaultCache cache = new VaultCache(dir);
+        for (String bad : new String[]{"", "Repair", "../x", "a b", "a_b", "-a", "a-", "a--b", "re\npair"}) {
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> cache.backUpSlots(entry(1), bad, AT), bad);
+        }
+        assertFalse(Files.exists(dir.resolve(ID)), "nothing was written");
+    }
+
+    @Test
+    void aCopyThatDoesNotReadBackTheSameIsRemovedAndRefused(@TempDir Path dir) throws IOException {
+        VaultCache cache = new VaultCache(dir);
+        // Damage the finished copy the way a failing disk or a full file system might: a different revision, an unreadable file, an empty file.
+        java.util.List<java.util.function.Consumer<Path>> damages = List.of(
+                file -> write(file, Files.exists(file) ? read(file).replace("\"revision\":4", "\"revision\":3") : ""),
+                file -> write(file, "{ not json"),
+                file -> write(file, ""));
+        for (java.util.function.Consumer<Path> damage : damages) {
+            IOException e = assertThrows(IOException.class, () -> cache.backUpSlots(entry(4), "repair", AT, damage));
+            assertTrue(e.getMessage().contains("could not be verified"), e.getMessage());
+            try (var files = Files.list(dir.resolve(ID))) {
+                assertEquals(0, files.filter(p -> p.getFileName().toString().startsWith("slots-before-")).count(),
+                        "no unverified copy is left behind");
+            }
+        }
+    }
+
+    private static String read(Path file) {
+        try {
+            return Files.readString(file);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
+    private static void write(Path file, String content) {
+        try {
+            Files.writeString(file, content);
+        } catch (IOException e) {
+            throw new java.io.UncheckedIOException(e);
+        }
+    }
+
     @Test
     void noFileMeansNoEntry(@TempDir Path dir) {
         assertTrue(new VaultCache(dir).load(ID).isEmpty());

@@ -295,7 +295,7 @@ public final class VaultWindow {
         vault.unlockWithRecoveryKey(session, text.get()).whenComplete((v, error) -> Platform.runLater(() -> {
             setBusy(false);
             if (error == null) {
-                afterUnlock();
+                offerPasswordRepair();
                 return;
             }
             renderLocked();
@@ -315,6 +315,47 @@ public final class VaultWindow {
             } else {
                 Alerts.error(stage, "Recovery Key", Messages.forAccountError(error));
             }
+        }));
+    }
+
+    /**
+     * After the vault was opened with the recovery key: offers to make the account's current password open it again, so the key is not
+     * needed next time. Declining, or any failure, leaves everything as it was; the vault is open for this session either way.
+     */
+    private void offerPasswordRepair() {
+        boolean go = Alerts.confirm(stage, "Vault Password", "Make your current password open the vault again?",
+                "The vault was opened with the recovery key. If you forgot the vault password, or your account password was reset, your "
+                        + "current password may not open it. You can fix that now. The same vault key is kept, so no file changes and the "
+                        + "recovery key keeps working. A copy of the old key slots is saved first.\n\n"
+                        + "You need your current account password.\n\nFix it now?");
+        if (!go) {
+            afterUnlock();
+            return;
+        }
+        Optional<char[]> password = PasswordPrompt.ask(stage, "Make this password open the vault.");
+        if (password.isEmpty()) {
+            afterUnlock();
+            return;
+        }
+        setBusy(true);
+        vault.repairPasswordSlot(session, password.get()).whenComplete((changed, error) -> Platform.runLater(() -> {
+            setBusy(false);
+            if (error != null) {
+                Throwable cause = Messages.unwrap(error);
+                if (cause instanceof net.englandtechnologies.vaultApp.api.ApiException api
+                        && api.kind() == net.englandtechnologies.vaultApp.api.ApiException.Kind.INVALID_CREDENTIALS) {
+                    Alerts.error(stage, "Vault Password", "That password was not accepted. Nothing was changed.");
+                } else if (cause instanceof net.englandtechnologies.vaultApp.api.SlotBackupFailedException) {
+                    Alerts.error(stage, "Vault Password", "A copy of the old key slots could not be saved, so nothing was changed.");
+                } else {
+                    Alerts.error(stage, "Vault Password", Messages.forAccountError(error));
+                }
+            } else if (changed) {
+                Alerts.info(stage, "Vault Password", "Done. Your current password opens the vault again.");
+            } else {
+                Alerts.info(stage, "Vault Password", "Your current password already opens the vault. Nothing was changed.");
+            }
+            afterUnlock();
         }));
     }
 

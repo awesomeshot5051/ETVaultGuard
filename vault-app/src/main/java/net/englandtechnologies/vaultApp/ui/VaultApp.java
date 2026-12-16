@@ -71,7 +71,9 @@ public final class VaultApp extends Application {
             vaultService = new VaultService(api, vaultApi, new VaultCache(VaultCache.defaultRoot()), cryptoExecutor,
                     Launcher.getConfig().vaultFolder(), Launcher.getConfig().vaultScratchDir(), new UnlockThrottle());
             AppServices services = new AppServices(api, new LoginService(api, cryptoExecutor),
-                    new AccountService(api, cryptoExecutor), new PasswordService(api, vaultApi, cryptoExecutor, vaultService::refreshCache), admin,
+                    new AccountService(api, cryptoExecutor), new PasswordService(api, vaultApi, cryptoExecutor, vaultService::refreshCache,
+                            (backupSession, salt, params, version, slots) -> vaultService.backUpSlots(backupSession, salt, params, version, slots,
+                                    "password-change")), admin,
                     new SwitchUserService(api, admin, cryptoExecutor), sessions,
                     new SecurityService(api, cryptoExecutor), url -> {
                         // Only secure addresses are ever handed to the browser.

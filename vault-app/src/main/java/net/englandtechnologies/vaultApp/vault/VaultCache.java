@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
@@ -56,6 +57,8 @@ public final class VaultCache {
         }
     }
 
+    private static final java.time.format.DateTimeFormatter BACKUP_STAMP = java.time.format.DateTimeFormatter
+            .ofPattern("yyyyMMdd-HHmmssSSS").withZone(java.time.ZoneOffset.UTC);
     private static final String SLOTS_FILE = "slots.json";
     private static final String FOLDER_FILE = "vault-location.txt";
     private static final String USERNAME_FILE = "username.txt";
@@ -81,7 +84,10 @@ public final class VaultCache {
     // ------------------------------------------------------------------ slots
 
     public Optional<Entry> load(String userId) {
-        Path file = file(userId, SLOTS_FILE);
+        return readEntry(userId, file(userId, SLOTS_FILE));
+    }
+
+    private Optional<Entry> readEntry(String userId, Path file) {
         if (!Files.isRegularFile(file)) {
             return Optional.empty();
         }
@@ -109,6 +115,16 @@ public final class VaultCache {
     }
 
     public void save(Entry entry) throws IOException {
+        write(file(entry.userId(), SLOTS_FILE), toJson(entry));
+        try {
+            // A hint for a person looking at the folder. It is never trusted or read back by the program.
+            write(file(entry.userId(), USERNAME_FILE), entry.username());
+        } catch (IOException e) {
+            log.warn("The username hint could not be written: {}", e.toString());
+        }
+    }
+
+    private String toJson(Entry entry) throws IOException {
         ObjectNode n = mapper.createObjectNode().put("userId", entry.userId()).put("username", entry.username())
                 .put("salt", Base64.getUrlEncoder().withoutPadding().encodeToString(entry.salt()))
                 .put("iterations", entry.params().iterations()).put("memoryKiB", entry.params().memoryKiB())
@@ -121,13 +137,46 @@ public final class VaultCache {
                     .put("vaultKeyVersion", s.vaultKeyVersion())
                     .put("wrapped", Base64.getUrlEncoder().withoutPadding().encodeToString(s.wrapped()));
         }
-        write(file(entry.userId(), SLOTS_FILE), mapper.writeValueAsString(n));
-        try {
-            // A hint for a person looking at the folder. It is never trusted or read back by the program.
-            write(file(entry.userId(), USERNAME_FILE), entry.username());
-        } catch (IOException e) {
-            log.warn("The username hint could not be written: {}", e.toString());
+        return mapper.writeValueAsString(n);
+    }
+
+    /**
+     * Keeps a dated copy of key slots that are about to be replaced, next to the current copy, and proves the copy by reading it back
+     * and comparing it with what was meant to be written. The caller replaces the slots on the server only after this returns.
+     * Nothing is ever deleted here, and nothing in the copy is secret (see the class description).
+     *
+     * @param reason a short label for the file name, lower case letters and dashes only (for example {@code repair})
+     * @return the name of the file, inside the account's folder
+     * @throws IOException if the copy could not be written, or what was read back is not what was written
+     */
+    public String backUpSlots(Entry entry, String reason, Instant at) throws IOException {
+        return backUpSlots(entry, reason, at, file -> { });
+    }
+
+    /** As {@link #backUpSlots(Entry, String, Instant)}; {@code afterWrite} runs on the finished file before it is read back (tests damage it there). */
+    String backUpSlots(Entry entry, String reason, Instant at, java.util.function.Consumer<Path> afterWrite) throws IOException {
+        if (!reason.matches("[a-z]+(-[a-z]+)*")) {
+            throw new IllegalArgumentException("A backup reason is lower case letters and dashes.");
         }
+        String name = "slots-before-" + reason + "-" + BACKUP_STAMP.format(at) + ".json";
+        Path target = file(entry.userId(), name);
+        if (Files.exists(target)) {
+            throw new IOException("A backup with this name exists already.");
+        }
+        write(target, toJson(entry));
+        afterWrite.accept(target);
+        Optional<Entry> back = readEntry(entry.userId(), target);
+        if (back.isEmpty() || !sameContent(entry, back.get())) {
+            Files.deleteIfExists(target);
+            throw new IOException("The backup of the key slots could not be verified.");
+        }
+        return name;
+    }
+
+    private static boolean sameContent(Entry a, Entry b) {
+        return a.userId().equals(b.userId()) && a.username().equals(b.username())
+                && java.util.Arrays.equals(a.salt(), b.salt()) && a.params().equals(b.params()) && a.version() == b.version()
+                && a.revision() == b.revision() && a.slots().equals(b.slots());
     }
 
     /**
