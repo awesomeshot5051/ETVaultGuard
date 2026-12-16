@@ -85,12 +85,27 @@ public final class VaultApp extends Application {
 
             stage.setTitle("ETVaultGuard");
             navigator[0].showLogin(null, false);
+            centerOnPrimaryScreen(stage);
             stage.show();
             checkForUpdate(stage);
         } catch (RuntimeException e) {
             new ErrorLogger().logError(e);
             Platform.exit();
         }
+    }
+
+    /**
+     * Opens the window on the primary screen, rather than wherever the platform picks. The window's size is not
+     * known until it is showing, so it is first pointed at the primary screen and centered once it is shown.
+     */
+    private static void centerOnPrimaryScreen(Stage stage) {
+        javafx.geometry.Rectangle2D area = PrimaryScreen.get().getVisualBounds();
+        stage.setX(area.getMinX());
+        stage.setY(area.getMinY());
+        stage.setOnShown(e -> {
+            stage.setX(area.getMinX() + (area.getWidth() - stage.getWidth()) / 2);
+            stage.setY(area.getMinY() + (area.getHeight() - stage.getHeight()) / 2);
+        });
     }
 
     /**

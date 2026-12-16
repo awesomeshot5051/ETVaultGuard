@@ -104,10 +104,40 @@ public final class Navigator {
         }
         String switchedBy = sessions().isSwitched() ? sessions().original().user().username() : null;
         DashboardScreen dashboard = DashboardFactory.create(session, new NavigatorActions(this), switchedBy);
-        Scene scene = new Scene(dashboard.getView(), 760, 690);
+        javafx.scene.Parent view = dashboard.getView(); // builds a new layout on every call: use this one for everything
+        Scene scene = new Scene(view, 760, 690);
         Styles.apply(scene, "Styles.css", "dashboard.css", "app.css");
         scene.addEventFilter(InputEvent.ANY, e -> sessions().touch());
+        // The dashboard is bigger than the login window: grow around the window's middle, not its corner.
+        double centerX = stage.getX() + stage.getWidth() / 2;
+        double centerY = stage.getY() + stage.getHeight() / 2;
         stage.setScene(scene);
+        widenToFit(view);
+        Platform.runLater(() -> keepCentered(centerX, centerY));
+    }
+
+    private void keepCentered(double centerX, double centerY) {
+        javafx.geometry.Rectangle2D area = PrimaryScreen.get().getVisualBounds();
+        double x = centerX - stage.getWidth() / 2;
+        double y = centerY - stage.getHeight() / 2;
+        stage.setX(Math.max(area.getMinX(), Math.min(x, area.getMaxX() - stage.getWidth())));
+        stage.setY(Math.max(area.getMinY(), Math.min(y, area.getMaxY() - stage.getHeight())));
+    }
+
+    /** Widens the window, if needed, so the dashboard's content (such as the welcome message) is not cut off. */
+    private void widenToFit(javafx.scene.Parent root) {
+        root.applyCss();
+        double needed = root.prefWidth(-1);
+        double available = stage.getScene().getWidth();
+        if (needed <= available) {
+            return;
+        }
+        double extra = needed - available;
+        javafx.geometry.Rectangle2D area = PrimaryScreen.get().getVisualBounds();
+        double width = Math.min(stage.getWidth() + extra, area.getWidth());
+        double x = stage.getX() - (width - stage.getWidth()) / 2;
+        stage.setWidth(width);
+        stage.setX(Math.max(area.getMinX(), Math.min(x, area.getMaxX() - width)));
     }
 
     /**
