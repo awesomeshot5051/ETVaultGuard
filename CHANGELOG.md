@@ -6,19 +6,24 @@ All notable changes to ETVaultGuard, newest first. A version's section is used a
 A release is a *mandatory* update when "Update Required" is in its title or in a heading of its notes. Text under a
 heading containing `!IMPORTANT!` is shown to users in the update window.
 
-## [12.1] - 2026-12-15
+## [12.1] - 2026-12-16
 
 Works with ETVaultGuard API server 3.2.0 or later (run its `migrate` first, schema version 12). It still signs in to an older server
-with the old login.
+with the old login. **Install the server first.** Moving a passkey-only account to the new sign-in needs a 3.2.0 server built from the
+final 3.2.0 source: an older build never says which login an account is on, so the program offers nothing. The recovery key, the repair
+of the vault password and the keyring need no server change.
 
 ### !IMPORTANT! What this changes
 - **Signing in no longer sends a key that is the same every time.** The program asks the server for a one-time challenge, signs it with a key
   made from your password, and sends the signature. Someone who recorded your sign-in cannot repeat it. Your password still never leaves this
   computer. The first time you sign in to an account that is still on the old login, the program upgrades it for you and signs in again.
   If the account has an authenticator app it asks for one fresh code (up to three tries).
-- **Your sessions are tied to this computer.** The program keeps a small key file (`install/install-key.bin` in the program's data folder).
-  A stolen session token is useless without it. **The file is not encrypted: anyone who can read your files can copy the binding.** If it is
-  damaged the program tells you, and replaces it only if you agree; sessions tied to the old key then stop working.
+- **Your sessions are tied to this computer.** The program keeps a small key. A stolen session token is useless without it. The key is kept
+  in the system keyring when there is one (on Linux, the Secret Service through libsecret), and otherwise in a file
+  (`install/install-key.bin` in the program's data folder) that is **not encrypted: anyone who can read your files can copy the binding.**
+  The Security window says which of the two is in use. **Even in the keyring, a program running as you can ask for the key.** The Windows and
+  macOS keyring code has never been run. If the key is damaged the program tells you, and replaces it only if you agree; sessions tied to
+  the old key then stop working.
 - **If the program's record of which accounts use the new sign-in is damaged** (`scheme-pins.json`), it refuses the old sign-in for every
   account and asks before resetting the record.
 - **If the program's record of how your passwords were protected is damaged** (`kdf-pins.json`), it refuses to sign in or change a password
@@ -27,10 +32,9 @@ with the old login.
 - A computer whose clock is more than a minute wrong cannot sign in; the program says to check the clock.
 
 ### Added
-- **The key that ties your sign-ins to this computer moves into the system keyring** (Linux: the Secret Service, through libsecret) when one is
-  available. An existing key file is moved only after the key has been read back from the keyring, and is then removed; if anything fails the
-  file is kept and used, and the Security window says where the key is. It does not protect against a program running as you, and the
-  Windows and macOS keyring code has never been run.
+- **The key that ties your sign-ins to this computer moves into the system keyring** when one is available. An existing key file is moved
+  only after the key has been read back from the keyring, and is then removed; if anything fails the file is kept and used, and the
+  Security window says where the key is. The first start of this version may ask you to unlock your keyring.
 - **Change your password with the recovery key.** If your vault password is different from your account password (for example after an
   operator reset the account password), the Change Password window asks for the recovery key after the old password is refused. The vault key
   is taken from the recovery slot and wrapped for the new password in the same step, so no file changes. A dated copy of the old key slots is
