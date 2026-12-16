@@ -49,6 +49,9 @@ of the vault password and the keyring need no server change.
 - **Accounts that sign in with a passkey alone can move to the new sign-in.** After the passkey sign-in the program asks for the password once
   (and an authenticator code if the account has one; three tries at most; "Not Now" is allowed). Before, such accounts were never upgraded.
   A second computer also learns from the server that the account is already on the new sign-in. Needs server 3.2.0 or later.
+- **The window opens in the middle of the primary screen.** On Linux that is the screen your desktop settings mark as primary (the program
+  asks `xrandr`; where that is not available it uses the screen JavaFX calls primary). The dashboard grows around the middle of the window
+  and is widened when its content, such as the welcome message, would be cut off.
 - Creating an account (yourself, or as an administrator) uses the new sign-in from the start; the old registration is used only for a server
   that does not have it.
 - Signing in with a passkey alone now shows a code that you type in the browser, and the browser page says when and from which network the
